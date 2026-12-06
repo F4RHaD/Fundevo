@@ -1,0 +1,88 @@
+name: Build Portable Desktop App
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify Tests, Lint & Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build:desktop
+
+  build-windows-portable:
+    name: Build Windows Portable (.exe)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - name: Build Windows Portable
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run pack:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fundevo-Portable-Windows
+          path: release/*.exe
+
+  build-linux-portable:
+    name: Build Linux Portable (.AppImage)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - name: Build Linux Portable
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run pack:linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fundevo-Portable-Linux
+          path: release/*.AppImage
+
+  publish-release:
+    name: Publish Portable Release
+    needs: [build-windows-portable, build-linux-portable]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'portable-latest' }}
+          name: Fundevo Portable (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest' }})
+          body: |
+            نسخه پرتابل نرم‌افزار دسکتاپ **Fundevo** (بدون نیاز به نصب و همراه با پایگاه‌داده SQLite محلی، فونت وزیرمتن و اعداد فارسی).
+            - ویندوز: فایل `Fundevo-Portable-*.exe` را مستقیماً اجرا کنید.
+            - لینوکس: فایل `Fundevo-Portable-*.AppImage` را اجرایی کرده و باز کنید.
+          files: |
+            artifacts/Fundevo-Portable-Windows/*.exe
+            artifacts/Fundevo-Portable-Linux/*.AppImage
+          prerelease: false
+          make_latest: true

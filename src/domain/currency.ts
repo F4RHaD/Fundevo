@@ -64,13 +64,20 @@ export function formatMoney(
   return `${formatNumberStr(fixed)}${includeUnit ? ` ${unitLabelFa(unit)}` : ''}`;
 }
 
+const PERSIAN_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
+
+export function toPersianDigits(input: string | number | null | undefined): string {
+  if (input === null || input === undefined) return '';
+  return String(input).replace(/\d/g, (d) => PERSIAN_DIGITS[Number(d)]);
+}
+
 export function formatNumberStr(numStr: string): string {
   const isNeg = numStr.startsWith('-');
   const clean = isNeg ? numStr.slice(1) : numStr;
   const [intPart, decPart] = clean.split('.');
   const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '٬');
-  const combined = decPart !== undefined ? `${withCommas}.${decPart}` : withCommas;
-  return isNeg ? `−${combined}` : combined;
+  const combined = decPart !== undefined ? `${withCommas}٫${decPart}` : withCommas;
+  return toPersianDigits(isNeg ? `−${combined}` : combined);
 }
 
 export function formatNumber(value: number | null | undefined, decimals = 1): string {

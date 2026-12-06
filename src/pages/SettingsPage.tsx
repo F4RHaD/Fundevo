@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CalendarPlus, Database, Download, RefreshCw, Save, Upload } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatJalaliDateTime } from '../domain/jalali';
+import { toPersianDigits } from '../domain/currency';
 import type { UserSettings } from '../domain/types';
 
 export const SettingsPage: React.FC = () => {
@@ -252,7 +253,7 @@ export const SettingsPage: React.FC = () => {
 
               <div>
                 <label htmlFor="set-hq-min" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                  آستانه کیفیت بالا (0-100)
+                  آستانه کیفیت بالا (۰ تا ۱۰۰)
                 </label>
                 <input
                   id="set-hq-min"
@@ -374,7 +375,7 @@ export const SettingsPage: React.FC = () => {
         <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 space-y-4">
           <div className="border-b border-slate-100 pb-3 dark:border-slate-800">
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              تقویم تعطیلات رسمی و توقف‌های ویژه بورس ({data.holidays.length})
+              تقویم تعطیلات رسمی و توقف‌های ویژه بورس ({toPersianDigits(data.holidays.length)})
             </h3>
           </div>
 
@@ -447,7 +448,7 @@ export const SettingsPage: React.FC = () => {
                     {h.type === 'SPECIAL_HALT' ? 'توقف ویژه' : 'تعطیل رسمی'}
                   </div>
                 </div>
-                <span className="font-mono-num text-slate-600 dark:text-slate-400">{h.jalaliDate}</span>
+                <span className="font-mono-num text-slate-600 dark:text-slate-400">{toPersianDigits(h.jalaliDate)}</span>
               </div>
             ))}
           </div>

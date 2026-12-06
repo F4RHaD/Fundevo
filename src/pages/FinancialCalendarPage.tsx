@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { CalendarDays, Download, ExternalLink, Plus } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { evaluateDividendEligibility } from '../domain/assets';
-import { displayAmountToRial, formatMoney, formatPct, unitLabelFa } from '../domain/currency';
+import { displayAmountToRial, formatMoney, formatPct, toPersianDigits, unitLabelFa } from '../domain/currency';
 import {
   formatJalaliDate,
   getJalaliMonthName,
@@ -286,7 +286,7 @@ export const FinancialCalendarPage: React.FC = () => {
               <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
                 <div className="flex items-center gap-2 text-sm font-bold">
                   <CalendarDays className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-                  <span>{getJalaliMonthName(jMonth)} {jYear}</span>
+                  <span>{getJalaliMonthName(jMonth)} {toPersianDigits(jYear)}</span>
                 </div>
                 <div className="flex items-center gap-2 text-xs">
                   <button
@@ -330,7 +330,7 @@ export const FinancialCalendarPage: React.FC = () => {
                         : 'border-slate-100 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-950/40'
                     }`}
                   >
-                    <div className="font-mono-num font-semibold text-slate-600 dark:text-slate-400">{day.jd}</div>
+                    <div className="font-mono-num font-semibold text-slate-600 dark:text-slate-400">{toPersianDigits(day.jd)}</div>
                     <div className="mt-1 space-y-1">
                       {day.eventsOnDay.map((ev) => {
                         const isCutoff = ev.lastTradingDateBeforeHalt === day.iso;

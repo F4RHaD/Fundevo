@@ -10,7 +10,7 @@ import {
 } from 'recharts';
 import { Calculator, Download, Printer, Save, Star } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { formatMoney, formatNumber, formatPct, unitLabelFa } from '../domain/currency';
+import { formatMoney, formatNumber, formatPct, toPersianDigits, unitLabelFa } from '../domain/currency';
 import { formatJalaliDateTime } from '../domain/jalali';
 import { buildThreeStatementForecast } from '../domain/modeling';
 import { analyzeDilution, computeSensitivityMatrix, computeValuation, solveReverseDCF } from '../domain/valuation';
@@ -238,7 +238,7 @@ export const CompanyDetailPage: React.FC = () => {
             ))}
           </select>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            بازار: {company.market === 'BOURSE' ? 'بورس' : 'فرابورس'} · شناسه TSETMC: {company.tsetmcInsCode}
+            بازار: {company.market === 'BOURSE' ? 'بورس' : 'فرابورس'} · شناسه TSETMC: {toPersianDigits(company.tsetmcInsCode)}
           </span>
         </div>
 
@@ -279,7 +279,7 @@ export const CompanyDetailPage: React.FC = () => {
         <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <div className="text-xs text-slate-500 dark:text-slate-400">نقدشوندگی (مرحله اول)</div>
           <div className="mt-1 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
-            {liquidity.score} / 100
+            {toPersianDigits(liquidity.score)} / ۱۰۰
           </div>
           <div
             className={`mt-1 text-xs font-semibold ${
@@ -297,10 +297,10 @@ export const CompanyDetailPage: React.FC = () => {
         <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <div className="text-xs text-slate-500 dark:text-slate-400">امتیاز کیفیت کسب‌وکار</div>
           <div className="mt-1 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
-            {quality.qualityScore} / 100
+            {toPersianDigits(quality.qualityScore)} / ۱۰۰
           </div>
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            اطمینان داده: {quality.dataConfidencePct}٪
+            اطمینان داده: {toPersianDigits(quality.dataConfidencePct)}٪
           </div>
         </div>
 
@@ -506,7 +506,7 @@ export const CompanyDetailPage: React.FC = () => {
                 <div className="font-bold text-slate-900 dark:text-slate-100">تحلیل معکوس بازار (Reverse DCF)</div>
                 <p className="mt-1.5 leading-6 text-slate-600 dark:text-slate-300">
                   {liveReverseDcf !== null
-                    ? `برای توجیه قیمت فعلی بازار (${formatMoney(company.currentPriceRial, unit)})، نرخ رشد سالانه فروش باید حدود ${liveReverseDcf}٪ باشد؛ در حالی که فرضیه سناریوی پایه شما ${draftAssumptions.sellingPriceGrowthPct}٪ است.`
+                    ? `برای توجیه قیمت فعلی بازار (${formatMoney(company.currentPriceRial, unit)})، نرخ رشد سالانه فروش باید حدود ${formatPct(liveReverseDcf, 1)} باشد؛ در حالی که فرضیه سناریوی پایه شما ${formatPct(draftAssumptions.sellingPriceGrowthPct, 1)} است.`
                     : 'برای بانک‌ها، بیمه‌ها و هلدینگ‌ها به‌جای Reverse DCF سنتی از مدل درآمد باقیمانده و P/NAV استفاده می‌شود.'}
                 </p>
               </div>
@@ -525,7 +525,7 @@ export const CompanyDetailPage: React.FC = () => {
                     <th className="py-2 font-medium text-right">WACC \ رشد پایانی (g)</th>
                     {sensitivityMatrix[0]?.cells.map((c) => (
                       <th key={c.g} className="py-2 font-mono-num font-semibold">
-                        {c.g.toFixed(1)}٪
+                        {formatPct(c.g, 1)}
                       </th>
                     ))}
                   </tr>
@@ -534,7 +534,7 @@ export const CompanyDetailPage: React.FC = () => {
                   {sensitivityMatrix.map((row) => (
                     <tr key={row.wacc}>
                       <td className="py-2.5 text-right font-mono-num font-semibold text-slate-700 dark:text-slate-300">
-                        {row.wacc}٪
+                        {formatPct(row.wacc, 1)}
                       </td>
                       {row.cells.map((cell) => {
                         const isUnder = (cell.valuePerShareRial ?? 0) > company.currentPriceRial * 1.25;
@@ -660,7 +660,7 @@ export const CompanyDetailPage: React.FC = () => {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {liveForecast.map((row) => (
                     <tr key={row.yearLabel}>
-                      <td className="py-2.5 font-mono-num font-bold">{row.yearLabel}</td>
+                      <td className="py-2.5 font-mono-num font-bold">{toPersianDigits(row.yearLabel)}</td>
                       <td className="py-2.5 font-mono-num">{formatMoney(row.revenueRial, unit, { compact: true, includeUnit: false })}</td>
                       <td className="py-2.5 font-mono-num">{formatMoney(row.grossProfitRial, unit, { compact: true, includeUnit: false })}</td>
                       <td className="py-2.5 font-mono-num">{formatMoney(row.ebitRial, unit, { compact: true, includeUnit: false })}</td>
@@ -687,7 +687,7 @@ export const CompanyDetailPage: React.FC = () => {
             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
               <div className="text-xs text-slate-500 dark:text-slate-400">ROIC / ROE</div>
               <div className="mt-1 font-mono-num text-lg font-bold">
-                {ratios.roicPct !== null ? `${ratios.roicPct}٪` : 'N/A'} / {ratios.roePct !== null ? `${ratios.roePct}٪` : 'N/A'}
+                {ratios.roicPct !== null ? formatPct(ratios.roicPct, 1) : 'ناموجود'} / {ratios.roePct !== null ? formatPct(ratios.roePct, 1) : 'ناموجود'}
               </div>
               <button type="button" onClick={() => setAuditFormulaKey('ROIC')} className="mt-1 text-[11px] text-teal-700 hover:underline dark:text-teal-400">
                 ممیزی فرمول ROIC
@@ -695,7 +695,7 @@ export const CompanyDetailPage: React.FC = () => {
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
               <div className="text-xs text-slate-500 dark:text-slate-400">نرخ تبدیل نقدی (CFO/NI)</div>
-              <div className="mt-1 font-mono-num text-lg font-bold">{ratios.cfoToNetIncome ?? 'N/A'}</div>
+              <div className="mt-1 font-mono-num text-lg font-bold">{formatNumber(ratios.cfoToNetIncome, 2)}</div>
               <button type="button" onClick={() => setAuditFormulaKey('CASH_CONVERSION')} className="mt-1 text-[11px] text-teal-700 hover:underline dark:text-teal-400">
                 ممیزی فرمول
               </button>
@@ -703,12 +703,12 @@ export const CompanyDetailPage: React.FC = () => {
             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
               <div className="text-xs text-slate-500 dark:text-slate-400">رشد واقعی فروش (تعدیل تورمی)</div>
               <div className="mt-1 font-mono-num text-lg font-bold">{formatPct(ratios.realRevenueGrowthPct, 1, true)}</div>
-              <div className="mt-1 text-[11px] text-slate-500">CAGR 3y اسمی: {formatPct(ratios.revenueCagr3yPct, 1)}</div>
+              <div className="mt-1 text-[11px] text-slate-500">CAGR ۳ ساله اسمی: {formatPct(ratios.revenueCagr3yPct, 1)}</div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
               <div className="text-xs text-slate-500 dark:text-slate-400">چرخه تبدیل نقد (CCC)</div>
-              <div className="mt-1 font-mono-num text-lg font-bold">{ratios.cccDays !== null ? `${ratios.cccDays} روز` : 'N/A'}</div>
-              <div className="mt-1 text-[11px] text-slate-500">D/E: {ratios.debtToEquity ?? 'N/A'}</div>
+              <div className="mt-1 font-mono-num text-lg font-bold">{ratios.cccDays !== null ? `${formatNumber(ratios.cccDays, 0)} روز` : 'ناموجود'}</div>
+              <div className="mt-1 text-[11px] text-slate-500">D/E: {formatNumber(ratios.debtToEquity, 2)}</div>
             </div>
           </div>
 
@@ -731,7 +731,7 @@ export const CompanyDetailPage: React.FC = () => {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {company.statements.map((st) => (
                     <tr key={st.periodLabel}>
-                      <td className="py-2.5 font-mono-num font-bold">{st.periodLabel} {st.isRestated ? '(تجدید ارائه‌شده)' : ''}</td>
+                      <td className="py-2.5 font-mono-num font-bold">{toPersianDigits(st.periodLabel)} {st.isRestated ? '(تجدید ارائه‌شده)' : ''}</td>
                       <td className="py-2.5 font-mono-num">{formatMoney(st.revenue, unit, { compact: true, includeUnit: false })}</td>
                       <td className="py-2.5 font-mono-num">{formatMoney(st.operatingIncome, unit, { compact: true, includeUnit: false })}</td>
                       <td className="py-2.5 font-mono-num font-semibold">{formatMoney(st.netIncomeAttributableToParent, unit, { compact: true, includeUnit: false })}</td>
@@ -752,7 +752,7 @@ export const CompanyDetailPage: React.FC = () => {
       {activeTab === 'QUALITY' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-6 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <h3 className="text-sm font-bold">تفکیک ۷ محور امتیاز کیفیت کسب‌وکار ({quality.qualityScore} / 100)</h3>
+            <h3 className="text-sm font-bold">تفکیک ۷ محور امتیاز کیفیت کسب‌وکار ({toPersianDigits(quality.qualityScore)} / ۱۰۰)</h3>
             <div className="mt-4 h-64 w-full" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
@@ -768,9 +768,9 @@ export const CompanyDetailPage: React.FC = () => {
                   ]}
                 >
                   <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
-                  <XAxis type="number" domain={[0, 100]} tick={{ fontSize: 11 }} />
+                  <XAxis type="number" domain={[0, 100]} tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
                   <YAxis type="category" dataKey="name" width={115} tick={{ fontSize: 11 }} />
-                  <Tooltip />
+                  <Tooltip formatter={(val) => [formatNumber(Number(val ?? 0), 0), 'امتیاز']} />
                   <Bar dataKey="val" fill="#0f766e" radius={[0, 4, 4, 0]} />
                 </BarChart>
               </ResponsiveContainer>
@@ -785,7 +785,7 @@ export const CompanyDetailPage: React.FC = () => {
                   <div key={idx} className="border-b border-slate-100 pb-2.5 last:border-0 dark:border-slate-800">
                     <div className="flex items-center justify-between font-bold">
                       <span>{m.labelFa}</span>
-                      <span className="font-mono-num text-teal-700 dark:text-teal-400">شدت: {m.strength}/10 · دوام: {m.durabilityYears} سال</span>
+                      <span className="font-mono-num text-teal-700 dark:text-teal-400">شدت: {toPersianDigits(m.strength)}/۱۰ · دوام: {toPersianDigits(m.durabilityYears)} سال</span>
                     </div>
                     <p className="mt-1 text-slate-600 dark:text-slate-300">{m.evidence}</p>
                     <p className="mt-0.5 text-[11px] text-slate-500">تهدید: {m.threats} · منبع: {m.source}</p>
@@ -797,7 +797,7 @@ export const CompanyDetailPage: React.FC = () => {
             <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 text-xs">
               <h3 className="text-sm font-bold">گزارش حسابرس مستقل و کیفیت گزارشگری</h3>
               <div className="mt-2 font-semibold">
-                اظهارنظر حسابرس: {company.auditReport.opinionLabelFa} · بند شرط: {company.auditReport.qualifiedClausesCount} · بند تأکید: {company.auditReport.emphasisOfMatterCount}
+                اظهارنظر حسابرس: {company.auditReport.opinionLabelFa} · بند شرط: {toPersianDigits(company.auditReport.qualifiedClausesCount)} · بند تأکید: {toPersianDigits(company.auditReport.emphasisOfMatterCount)}
               </div>
               <ul className="mt-2 space-y-1 text-slate-600 dark:text-slate-300">
                 {company.auditReport.summaryNotes.map((n, i) => (
@@ -815,7 +815,7 @@ export const CompanyDetailPage: React.FC = () => {
           <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
             <h3 className="text-sm font-bold">جزئیات غربالگری نقدشوندگی و صف‌های معاملاتی (پنجره ۲۰، ۶۰ و ۹۰ روزه)</h3>
             <span className="font-mono-num text-sm font-bold text-teal-700 dark:text-teal-400">
-              امتیاز: {liquidity.score} / 100 ({liquidity.statusLabelFa})
+              امتیاز: {toPersianDigits(liquidity.score)} / ۱۰۰ ({liquidity.statusLabelFa})
             </span>
           </div>
 
@@ -834,15 +834,15 @@ export const CompanyDetailPage: React.FC = () => {
             </div>
             <div>
               <div className="text-slate-500">روزهای فعال / توقف (۶۰ روزه)</div>
-              <div className="mt-1 font-mono-num font-bold">{liquidity.activeDaysRatio60d}٪ · {liquidity.haltDaysCount60d} روز توقف</div>
+              <div className="mt-1 font-mono-num font-bold">{formatPct(liquidity.activeDaysRatio60d, 1)} · {toPersianDigits(liquidity.haltDaysCount60d)} روز توقف</div>
             </div>
             <div>
               <div className="text-slate-500">روزهای صف فروش قفل‌شده</div>
-              <div className="mt-1 font-mono-num font-bold">{liquidity.lockedSellQueueDays60d} روز ({liquidity.lockedSellRatio60d}٪)</div>
+              <div className="mt-1 font-mono-num font-bold">{toPersianDigits(liquidity.lockedSellQueueDays60d)} روز ({formatPct(liquidity.lockedSellRatio60d, 1)})</div>
             </div>
             <div>
               <div className="text-slate-500">روزهای صف خرید قفل‌شده</div>
-              <div className="mt-1 font-mono-num font-bold">{liquidity.lockedBuyQueueDays60d} روز ({liquidity.lockedBuyRatio60d}٪)</div>
+              <div className="mt-1 font-mono-num font-bold">{toPersianDigits(liquidity.lockedBuyQueueDays60d)} روز ({formatPct(liquidity.lockedBuyRatio60d, 1)})</div>
             </div>
             <div>
               <div className="text-slate-500">Bid-Ask Spread</div>
@@ -850,7 +850,7 @@ export const CompanyDetailPage: React.FC = () => {
             </div>
             <div>
               <div className="text-slate-500">ضریب پراکندگی ارزش معاملات (CV)</div>
-              <div className="mt-1 font-mono-num font-bold">{liquidity.valueCV20d ?? 'N/A'}</div>
+              <div className="mt-1 font-mono-num font-bold">{formatNumber(liquidity.valueCV20d, 2)}</div>
             </div>
           </div>
         </div>
@@ -878,8 +878,8 @@ export const CompanyDetailPage: React.FC = () => {
                   {peerCompanies.map((p) => (
                     <tr key={p.company.id}>
                       <td className="py-2.5 font-bold">{p.company.symbol}</td>
-                      <td className="py-2.5 font-mono-num">{p.quality.qualityScore}</td>
-                      <td className="py-2.5 font-mono-num">{p.ratios.roicPct ?? p.ratios.roePct ?? 'N/A'}٪</td>
+                      <td className="py-2.5 font-mono-num">{toPersianDigits(p.quality.qualityScore)}</td>
+                      <td className="py-2.5 font-mono-num">{formatPct(p.ratios.roicPct ?? p.ratios.roePct, 1)}</td>
                       <td className="py-2.5 font-mono-num">{formatNumber(p.valuation.normalizedPE, 2)}</td>
                       <td className="py-2.5 font-mono-num">{formatNumber(p.valuation.priceToBook, 2)}</td>
                       <td className="py-2.5 font-mono-num">{formatNumber(p.valuation.evToEbitda, 2)}</td>
@@ -919,7 +919,7 @@ export const CompanyDetailPage: React.FC = () => {
                 </div>
               </div>
               <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950 space-y-1">
-                <div>درصد رقیق‌شدن سهام: <span className="font-mono-num font-bold">{dilutionResult.dilutionPct}٪</span></div>
+                <div>درصد رقیق‌شدن سهام: <span className="font-mono-num font-bold">{formatPct(dilutionResult.dilutionPct, 1)}</span></div>
                 <div>EPS قبل / بعد: <span className="font-mono-num">{formatMoney(dilutionResult.oldEpsRial, unit)} → {formatMoney(dilutionResult.newEpsRial, unit)}</span></div>
                 <div>ارزش ذاتی تئوریک پس از تعدیل: <span className="font-mono-num font-bold text-teal-700 dark:text-teal-400">{formatMoney(dilutionResult.theoreticalExRightValuePerShareRial, unit)}</span></div>
               </div>

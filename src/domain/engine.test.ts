@@ -40,7 +40,7 @@ test('Jalali calendar & Tehran market hours state machine', () => {
   const j = toJalali('2025-03-21'); // 1404-01-01 Nowruz
   assert.deepEqual(j, { jy: 1404, jm: 1, jd: 1 });
   assert.equal(jalaliToGregorianIso(1404, 1, 1), '2025-03-21');
-  assert.equal(formatJalaliDate('2025-03-21'), '1404/01/01');
+  assert.equal(formatJalaliDate('2025-03-21'), '۱۴۰۴/۰۱/۰۱');
 
   // 2025-04-07 is Monday (trading day). 09:30 Tehran = 06:00 UTC (IRST +03:30)
   const openUtc = new Date('2025-04-07T06:00:00Z');

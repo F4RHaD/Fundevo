@@ -12,7 +12,7 @@ import {
 } from 'recharts';
 import { BookmarkPlus, Calculator, Download, Star } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { formatMoney, formatNumber, formatPct, unitLabelFa } from '../domain/currency';
+import { formatMoney, formatNumber, formatPct, toPersianDigits, unitLabelFa } from '../domain/currency';
 import type { IndustryType, QuadrantCategory } from '../domain/types';
 import { exportRowsToExcel, moneyExportValue } from '../utils/exporters';
 
@@ -171,7 +171,7 @@ export const ScreenerPage: React.FC = () => {
         >
           <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">باکیفیت و ارزان</div>
           <div className="mt-1 font-mono-num text-2xl font-bold text-emerald-900 dark:text-emerald-200">
-            {quadrantCounts.HIGH_QUALITY_UNDERVALUED}
+            {toPersianDigits(quadrantCounts.HIGH_QUALITY_UNDERVALUED)}
           </div>
           <div className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">کاندیدای سرمایه‌گذاری</div>
         </button>
@@ -183,7 +183,7 @@ export const ScreenerPage: React.FC = () => {
         >
           <div className="text-xs font-semibold text-sky-800 dark:text-sky-300">باکیفیت و گران</div>
           <div className="mt-1 font-mono-num text-2xl font-bold text-sky-900 dark:text-sky-200">
-            {quadrantCounts.HIGH_QUALITY_OVERVALUED}
+            {toPersianDigits(quadrantCounts.HIGH_QUALITY_OVERVALUED)}
           </div>
           <div className="mt-1 text-[11px] text-sky-700 dark:text-sky-400">نگهداری در Watchlist</div>
         </button>
@@ -195,7 +195,7 @@ export const ScreenerPage: React.FC = () => {
         >
           <div className="text-xs font-semibold text-amber-800 dark:text-amber-300">ضعیف و ارزان</div>
           <div className="mt-1 font-mono-num text-2xl font-bold text-amber-900 dark:text-amber-200">
-            {quadrantCounts.LOW_QUALITY_UNDERVALUED}
+            {toPersianDigits(quadrantCounts.LOW_QUALITY_UNDERVALUED)}
           </div>
           <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">هشدار تله ارزش</div>
         </button>
@@ -207,7 +207,7 @@ export const ScreenerPage: React.FC = () => {
         >
           <div className="text-xs font-semibold text-rose-800 dark:text-rose-300">ضعیف و گران</div>
           <div className="mt-1 font-mono-num text-2xl font-bold text-rose-900 dark:text-rose-200">
-            {quadrantCounts.LOW_QUALITY_OVERVALUED}
+            {toPersianDigits(quadrantCounts.LOW_QUALITY_OVERVALUED)}
           </div>
           <div className="mt-1 text-[11px] text-rose-700 dark:text-rose-400">کم‌اولویت‌ترین گروه</div>
         </button>
@@ -219,7 +219,7 @@ export const ScreenerPage: React.FC = () => {
         >
           <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">نیازمند بررسی بیشتر</div>
           <div className="mt-1 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {quadrantCounts.NEEDS_REVIEW}
+            {toPersianDigits(quadrantCounts.NEEDS_REVIEW)}
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">ناحیه میانی / احتیاط</div>
         </button>
@@ -339,8 +339,8 @@ export const ScreenerPage: React.FC = () => {
             <ResponsiveContainer width="100%" height="100%">
               <ScatterChart margin={{ top: 15, right: 20, bottom: 15, left: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.25} />
-                <XAxis type="number" dataKey="mos" name="Margin of Safety" unit="%" domain={[-40, 60]} tick={{ fontSize: 11 }} />
-                <YAxis type="number" dataKey="quality" name="Quality Score" domain={[0, 100]} tick={{ fontSize: 11 }} />
+                <XAxis type="number" dataKey="mos" name="Margin of Safety" domain={[-40, 60]} tick={{ fontSize: 11 }} tickFormatter={(v) => `${toPersianDigits(v)}٪`} />
+                <YAxis type="number" dataKey="quality" name="Quality Score" domain={[0, 100]} tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
                 <ZAxis type="number" dataKey="liq" range={[80, 260]} />
                 <ReferenceLine x={25} stroke="#0f766e" strokeDasharray="4 4" />
                 <ReferenceLine y={70} stroke="#0f766e" strokeDasharray="4 4" />
@@ -352,8 +352,8 @@ export const ScreenerPage: React.FC = () => {
                     return (
                       <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs shadow-lg dark:border-slate-700 dark:bg-slate-900" dir="rtl">
                         <div className="font-bold">{p.symbol} — {p.nameFa}</div>
-                        <div className="mt-1">امتیاز کیفیت: {p.quality}</div>
-                        <div>حاشیه امنیت: {p.mos}٪</div>
+                        <div className="mt-1">امتیاز کیفیت: {formatNumber(p.quality, 0)}</div>
+                        <div>حاشیه امنیت: {formatPct(p.mos, 1, true)}</div>
                         <div className="mt-1 font-semibold text-teal-700 dark:text-teal-400">{p.quadrantLabelFa}</div>
                       </div>
                     );
@@ -388,7 +388,7 @@ export const ScreenerPage: React.FC = () => {
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
-              شرکت‌های قابل بررسی ({filteredEligible.length})
+              شرکت‌های قابل بررسی ({toPersianDigits(filteredEligible.length)})
             </button>
             <button
               type="button"
@@ -399,7 +399,7 @@ export const ScreenerPage: React.FC = () => {
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
-              ردشده‌های نقدشوندگی / Liquidity Rejected ({rejectedList.length})
+              ردشده‌های نقدشوندگی / Liquidity Rejected ({toPersianDigits(rejectedList.length)})
             </button>
           </div>
         </div>
@@ -450,12 +450,14 @@ export const ScreenerPage: React.FC = () => {
                       <td className="py-3 text-slate-600 dark:text-slate-300">{item.company.industryLabelFa}</td>
                       <td className="py-3 font-mono-num">
                         <span className={item.liquidity.status === 'TRADABLE' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}>
-                          {item.liquidity.score} · {item.liquidity.statusLabelFa}
+                          {toPersianDigits(item.liquidity.score)} · {item.liquidity.statusLabelFa}
                         </span>
                       </td>
-                      <td className="py-3 font-mono-num font-bold">{item.quality.qualityScore}</td>
+                      <td className="py-3 font-mono-num font-bold">{toPersianDigits(item.quality.qualityScore)}</td>
                       <td className="py-3 font-mono-num">
-                        {item.ratios.roicPct !== null ? `${item.ratios.roicPct}٪` : `ROE ${item.ratios.roePct ?? 'N/A'}٪`}
+                        {item.ratios.roicPct !== null
+                          ? formatPct(item.ratios.roicPct, 1)
+                          : `ROE ${item.ratios.roePct !== null ? formatPct(item.ratios.roePct, 1) : 'ناموجود'}`}
                       </td>
                       <td className="py-3 font-mono-num">{formatNumber(item.valuation.normalizedPE, 1)}</td>
                       <td className="py-3 font-mono-num">{formatMoney(item.company.currentPriceRial, unit, { includeUnit: false })}</td>
@@ -498,10 +500,10 @@ export const ScreenerPage: React.FC = () => {
                       {item.company.symbol} — {item.company.nameFa}
                     </td>
                     <td className="py-3 font-mono-num text-rose-700 dark:text-rose-400 font-bold">
-                      {item.liquidity.score}
+                      {toPersianDigits(item.liquidity.score)}
                     </td>
-                    <td className="py-3 font-mono-num">{item.liquidity.lockedSellRatio60d}٪</td>
-                    <td className="py-3 font-mono-num">{item.liquidity.activeDaysRatio60d}٪</td>
+                    <td className="py-3 font-mono-num">{formatPct(item.liquidity.lockedSellRatio60d, 1)}</td>
+                    <td className="py-3 font-mono-num">{formatPct(item.liquidity.activeDaysRatio60d, 1)}</td>
                     <td className="py-3 text-rose-700 dark:text-rose-300">
                       {item.liquidity.hardFilterFailures.join(' · ') || 'امتیاز نقدشوندگی پایین‌تر از حد نصاب'}
                     </td>

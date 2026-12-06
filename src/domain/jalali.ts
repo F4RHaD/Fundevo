@@ -1,4 +1,5 @@
 import { toJalaali, toGregorian, isValidJalaaliDate as jalaaliIsValid, jalaaliMonthLength as jalaaliGetMonthLength } from 'jalaali-js';
+import { toPersianDigits } from './currency';
 import type { MarketHoliday, MarketScheduleConfig, MarketStatusCode, MarketStatusResult } from './types';
 
 const JALALI_MONTHS = [
@@ -61,9 +62,9 @@ export function formatJalaliDate(isoDate: string | null | undefined, longMonth =
   try {
     const { jy, jm, jd } = toJalali(isoDate);
     if (longMonth) {
-      return `${jd} ${JALALI_MONTHS[jm - 1]} ${jy}`;
+      return toPersianDigits(`${jd} ${JALALI_MONTHS[jm - 1]} ${jy}`);
     }
-    return `${jy}/${String(jm).padStart(2, '0')}/${String(jd).padStart(2, '0')}`;
+    return toPersianDigits(`${jy}/${String(jm).padStart(2, '0')}/${String(jd).padStart(2, '0')}`);
   } catch {
     return 'نامعتبر';
   }
@@ -115,7 +116,7 @@ export function getTehranTimeParts(date: Date = new Date()): {
   };
   const weekdayIndex = wkMap[wkShort] ?? 6;
   const isoDate = `${year}-${month}-${day}`;
-  const timeStr = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}`;
+  const timeStr = toPersianDigits(`${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}`);
   return {
     isoDate,
     hour,

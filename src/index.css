@@ -3,22 +3,38 @@
 
 @layer base {
   :root {
-    --font-sans: 'Vazirmatn', system-ui, -apple-system, sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --font-sans: 'Vazirmatn', Tahoma, system-ui, -apple-system, sans-serif;
+    --font-mono: 'Vazirmatn', Tahoma, system-ui, -apple-system, sans-serif;
+  }
+
+  html,
+  body,
+  button,
+  input,
+  select,
+  textarea {
+    font-family: var(--font-sans);
   }
 
   html {
-    font-family: var(--font-sans);
     scroll-behavior: smooth;
   }
 
+  .recharts-wrapper,
+  .recharts-text,
+  .recharts-cartesian-axis-tick-value {
+    font-family: var(--font-sans) !important;
+  }
+
   .font-mono-num {
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
   }
 }
 

@@ -17,6 +17,7 @@ import {
   formatMoney,
   formatPct,
   rialToDisplayAmount,
+  toPersianDigits,
   unitLabelFa,
 } from '../domain/currency';
 import { exportRowsToExcel, moneyExportValue } from '../utils/exporters';
@@ -239,8 +240,8 @@ export const AssetComparisonPage: React.FC = () => {
                 tick={{ fontSize: 11 }}
                 tickFormatter={(val) =>
                   mode === 'RETURN_PCT'
-                    ? `${val}%`
-                    : `${rialToDisplayAmount(Number(val), unit).div(1e6).toFixed(0)}M`
+                    ? `${toPersianDigits(val)}٪`
+                    : `${toPersianDigits(rialToDisplayAmount(Number(val), unit).div(1e6).toFixed(0))}M`
                 }
               />
               <Tooltip
@@ -248,7 +249,7 @@ export const AssetComparisonPage: React.FC = () => {
                   const numVal = Number(val ?? 0);
                   const label = String(name ?? '');
                   return mode === 'RETURN_PCT'
-                    ? [`${numVal}٪`, label]
+                    ? [formatPct(numVal, 1, true), label]
                     : [formatMoney(numVal, unit, { compact: true }), label];
                 }}
               />

@@ -6,6 +6,7 @@ import {
   formatMoney,
   formatNumber,
   formatPct,
+  toPersianDigits,
   unitLabelFa,
 } from '../domain/currency';
 import { formatJalaliDate } from '../domain/jalali';
@@ -216,7 +217,7 @@ export const PortfolioPage: React.FC = () => {
             {formatPct(totals.weightedMos, 1, true)}
           </div>
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            آستانه خرید مطلوب: {settings.quadrantThresholds.undervaluedMosMinPct}٪+
+            آستانه خرید مطلوب: {toPersianDigits(settings.quadrantThresholds.undervaluedMosMinPct)}٪+
           </div>
         </div>
       </div>
@@ -225,7 +226,7 @@ export const PortfolioPage: React.FC = () => {
       <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
           <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            فهرست پیگیری و هشدارهای منطقه خرید ({watchlistItems.length} نماد)
+            فهرست پیگیری و هشدارهای منطقه خرید ({toPersianDigits(watchlistItems.length)} نماد)
           </h3>
           <span className="text-xs text-slate-500 dark:text-slate-400">
             هشدار خودکار هنگام رسیدن حاشیه امنیت به آستانه ارزش‌گذاری
@@ -271,7 +272,7 @@ export const PortfolioPage: React.FC = () => {
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.company.nameFa}</div>
                       </td>
                       <td className="py-3 font-mono-num">
-                        کیفیت {item.quality.qualityScore} · {item.liquidity.statusLabelFa}
+                        کیفیت {toPersianDigits(item.quality.qualityScore)} · {item.liquidity.statusLabelFa}
                       </td>
                       <td className="py-3 font-mono-num">
                         {formatMoney(item.company.currentPriceRial, unit, { includeUnit: false })}
@@ -360,7 +361,7 @@ export const PortfolioPage: React.FC = () => {
                 min="1"
                 value={shares}
                 onChange={(e) => setShares(e.target.value)}
-                placeholder="مثلاً 10000"
+                placeholder={`مثلاً ${toPersianDigits('10000')}`}
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
@@ -376,7 +377,7 @@ export const PortfolioPage: React.FC = () => {
                 step="0.1"
                 value={avgBuyPriceDisplay}
                 onChange={(e) => setAvgBuyPriceDisplay(e.target.value)}
-                placeholder="مثلاً 480"
+                placeholder={`مثلاً ${toPersianDigits('480')}`}
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
@@ -448,7 +449,7 @@ export const PortfolioPage: React.FC = () => {
         <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              موقعیت‌های فعال پرتفوی ({enrichedPortfolio.length})
+              موقعیت‌های فعال پرتفوی ({toPersianDigits(enrichedPortfolio.length)})
             </h3>
             <span className="text-xs text-slate-500 dark:text-slate-400">
               واحد نمایش: {unitLabelFa(unit)}

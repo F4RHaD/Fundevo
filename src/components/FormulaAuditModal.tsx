@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, Calculator } from 'lucide-react';
 import { FORMULA_REGISTRY } from '../domain/auditRegistry';
+import { toPersianDigits } from '../domain/currency';
 import { useApp } from '../context/AppContext';
 
 export const FormulaAuditModal: React.FC = () => {
@@ -28,7 +29,7 @@ export const FormulaAuditModal: React.FC = () => {
                 {meta.nameFa}
               </h3>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                {meta.id} · {meta.nameEn} · نسخه {meta.version}
+                {meta.id} · {meta.nameEn} · نسخه {toPersianDigits(meta.version)}
               </p>
             </div>
           </div>

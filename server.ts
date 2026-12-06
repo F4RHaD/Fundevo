@@ -8,7 +8,7 @@ import { syncExchangeRateAdapters, syncMarketDataAdapters } from './server/adapt
 import { analyzeCompany } from './src/domain/analyzer';
 import { computeMarketStatus, toJalali } from './src/domain/jalali';
 import { computeAggregateMarketPE } from './src/domain/ratios';
-import { computeDollarizedMarketCap } from './src/domain/currency';
+import { computeDollarizedMarketCap, formatNumber } from './src/domain/currency';
 import type {
   CompanyEntity,
   DividendCalendarEvent,
@@ -245,7 +245,7 @@ async function startServer() {
       db.logSync({
         sourceName: 'ورود دستی نرخ ارز',
         status: 'SUCCESS',
-        message: `نرخ ${rateType} برابر ${Math.round(rateValueRial / 10).toLocaleString()} تومان ثبت شد`,
+        message: `نرخ ${rateType} برابر ${formatNumber(Math.round(rateValueRial / 10), 0)} تومان ثبت شد`,
         recordsAffected: 1,
       });
       res.json({ ok: true, data: buildBootstrapPayload() });
@@ -412,7 +412,10 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const candidateDist = process.env.FUNDEVO_DIST_DIR || path.resolve(__dirname, 'dist');
+    const distDir = fs.existsSync(candidateDist)
+      ? candidateDist
+      : path.resolve(__dirname, '..', 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       const idx = path.join(distDir, 'index.html');
@@ -424,8 +427,9 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Fundevo server listening on http://0.0.0.0:${PORT}`);
+  const host = process.env.FUNDEVO_LOCAL_ONLY === '1' ? '127.0.0.1' : '0.0.0.0';
+  app.listen(PORT, host, () => {
+    console.log(`Fundevo server listening on http://${host}:${PORT}`);
   });
 }
 

@@ -21,6 +21,7 @@ import {
   formatPct,
   formatUsd,
   rialToDisplayAmount,
+  toPersianDigits,
   unitLabelFa,
 } from '../domain/currency';
 import { formatJalaliDate } from '../domain/jalali';
@@ -164,7 +165,7 @@ export const DashboardPage: React.FC = () => {
             <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
               <span className="whitespace-nowrap">میانگین ۳۰ روزه: {formatMoney(marketOverview.avg30dTradingValueRial, unit, { compact: true, includeUnit: false })}</span>
               <span>·</span>
-              <span className="whitespace-nowrap">{marketOverview.activeSymbolsCount} نماد فعال</span>
+              <span className="whitespace-nowrap">{formatNumber(marketOverview.activeSymbolsCount, 0)} نماد فعال</span>
             </div>
           </div>
         </div>
@@ -244,7 +245,7 @@ export const DashboardPage: React.FC = () => {
               شاخص‌های وضعیت معاملات و عمق کلی بازار
             </h3>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {marketOverview.listedCompaniesCount} شرکت پذیرفته‌شده
+              {formatNumber(marketOverview.listedCompaniesCount, 0)} شرکت پذیرفته‌شده
             </span>
           </div>
 
@@ -290,13 +291,13 @@ export const DashboardPage: React.FC = () => {
             <div>
               <div className="text-slate-500 dark:text-slate-400">مثبت / منفی</div>
               <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                {marketOverview.positiveSymbolsCount} / {marketOverview.negativeSymbolsCount}
+                {formatNumber(marketOverview.positiveSymbolsCount, 0)} / {formatNumber(marketOverview.negativeSymbolsCount, 0)}
               </div>
             </div>
             <div>
               <div className="text-slate-500 dark:text-slate-400">صف خرید / فروش</div>
               <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                {marketOverview.buyQueuesCount} / {marketOverview.sellQueuesCount}
+                {formatNumber(marketOverview.buyQueuesCount, 0)} / {formatNumber(marketOverview.sellQueuesCount, 0)}
               </div>
             </div>
             <div>
@@ -409,10 +410,10 @@ export const DashboardPage: React.FC = () => {
               <AreaChart data={filteredHistory}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                 <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} unit="B$" />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${toPersianDigits(v)}B$`} />
                 <Tooltip
-                  formatter={(value) => [`${Number(value ?? 0)} میلیارد دلار`, 'ارزش دلاری بازار']}
-                  labelFormatter={(l) => `تاریخ: ${l}`}
+                  formatter={(value) => [`${formatNumber(Number(value ?? 0), 1)} میلیارد دلار`, 'ارزش دلاری بازار']}
+                  labelFormatter={(l) => `تاریخ: ${toPersianDigits(String(l ?? ''))}`}
                 />
                 <Area
                   type="monotone"
@@ -427,7 +428,7 @@ export const DashboardPage: React.FC = () => {
               <AreaChart data={filteredHistory}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                 <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
                 <Tooltip
                   formatter={(value) => [`${formatNumber(Number(value ?? 0), 1)} همت ${unitLabelFa(unit)}`, 'ارزش کل بازار']}
                 />
@@ -444,8 +445,8 @@ export const DashboardPage: React.FC = () => {
               <LineChart data={filteredHistory}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                 <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                <Tooltip formatter={(val, name) => [formatNumber(Number(val ?? 0), 2), String(name ?? '')]} />
                 <Line type="monotone" dataKey="marketPE" name="P/E کل بازار" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 3 }} />
                 <Line type="monotone" dataKey="exLossPE" name="P/E بدون زیان‌ده" stroke="#d97706" strokeWidth={2} dot={{ r: 2 }} />
               </LineChart>
@@ -453,8 +454,8 @@ export const DashboardPage: React.FC = () => {
               <LineChart data={filteredHistory}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                 <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(Number(v), 0)} />
+                <Tooltip formatter={(val, name) => [formatNumber(Number(val ?? 0), 0), String(name ?? '')]} />
                 <Line type="monotone" dataKey="tedpix" name="شاخص کل" stroke="#0f766e" strokeWidth={2.5} />
                 <Line type="monotone" dataKey="equalWeighted" name="هم‌وزن" stroke="#6366f1" strokeWidth={2} />
               </LineChart>
@@ -462,8 +463,8 @@ export const DashboardPage: React.FC = () => {
               <BarChart data={filteredHistory}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                 <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                <Tooltip formatter={(val, name) => [formatNumber(Number(val ?? 0), 2), String(name ?? '')]} />
                 <Bar dataKey="dailyValHemmat" name={`ارزش معاملات (همت ${unitLabelFa(unit)})`} fill="#0f766e" radius={[4, 4, 0, 0]} />
               </BarChart>
             )}
@@ -513,7 +514,7 @@ export const DashboardPage: React.FC = () => {
                       </button>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.company.nameFa}</div>
                     </td>
-                    <td className="py-2.5 font-mono-num font-semibold">{item.quality.qualityScore}</td>
+                    <td className="py-2.5 font-mono-num font-semibold">{formatNumber(item.quality.qualityScore, 0)}</td>
                     <td className="py-2.5 font-mono-num">{formatMoney(item.company.currentPriceRial, unit, { includeUnit: false })}</td>
                     <td className="py-2.5 font-mono-num font-semibold">
                       {formatMoney(item.valuation.primaryIntrinsicPerShareRial, unit, { includeUnit: false })}

@@ -5,6 +5,7 @@ import {
   displayAmountToRial,
   formatMoney,
   rialToDisplayAmount,
+  toPersianDigits,
   unitLabelFa,
 } from '../domain/currency';
 import { formatJalaliDateTime } from '../domain/jalali';
@@ -219,8 +220,8 @@ export const ExchangeRatesPage: React.FC = () => {
               onChange={(e) => setDisplayAmount(e.target.value)}
               placeholder={
                 unit === 'TOMAN'
-                  ? `مثلاً ${rialToDisplayAmount(812_000, 'TOMAN').toString()}`
-                  : 'مثلاً 812000'
+                  ? `مثلاً ${toPersianDigits(rialToDisplayAmount(812_000, 'TOMAN').toString())}`
+                  : `مثلاً ${toPersianDigits('812000')}`
               }
               className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono-num text-sm dark:border-slate-700 dark:bg-slate-800"
             />
@@ -271,7 +272,7 @@ export const ExchangeRatesPage: React.FC = () => {
         <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              تاریخچه ممیزی‌شده نرخ‌های ارز ({exchangeRates.length} رکورد)
+              تاریخچه ممیزی‌شده نرخ‌های ارز ({toPersianDigits(exchangeRates.length)} رکورد)
             </h3>
             <button
               type="button"

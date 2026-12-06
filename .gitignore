@@ -11,4 +11,5 @@ data/
 .aistudio/
 public/assets/aistudio/
 release/
+dist-electron/
 

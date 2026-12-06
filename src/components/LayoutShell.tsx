@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { computeMarketStatus } from '../domain/jalali';
+import { toPersianDigits } from '../domain/currency';
 import type { NavSection } from '../types/api';
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -279,10 +280,10 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
                       </div>
 
                       <div className="mt-1 flex items-center justify-between font-mono-num text-[11px] text-slate-500 dark:text-slate-400" dir="ltr">
-                        <span>{data.settings.marketSchedule.preOpenStart}</span>
-                        <span>{data.settings.marketSchedule.tradeStart}</span>
-                        <span>{data.settings.marketSchedule.preCloseStart}</span>
-                        <span>{data.settings.marketSchedule.tradeEnd}</span>
+                        <span>{toPersianDigits(data.settings.marketSchedule.preOpenStart)}</span>
+                        <span>{toPersianDigits(data.settings.marketSchedule.tradeStart)}</span>
+                        <span>{toPersianDigits(data.settings.marketSchedule.preCloseStart)}</span>
+                        <span>{toPersianDigits(data.settings.marketSchedule.tradeEnd)}</span>
                       </div>
                     </div>
 
@@ -290,25 +291,25 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
                       <div>
                         <span className="text-slate-500 dark:text-slate-400">پیش‌گشایش: </span>
                         <span className="font-mono-num font-medium text-slate-800 dark:text-slate-200">
-                          {data.settings.marketSchedule.preOpenStart} تا {data.settings.marketSchedule.preOpenEnd}
+                          {toPersianDigits(data.settings.marketSchedule.preOpenStart)} تا {toPersianDigits(data.settings.marketSchedule.preOpenEnd)}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-500 dark:text-slate-400">معاملات: </span>
                         <span className="font-mono-num font-medium text-slate-800 dark:text-slate-200">
-                          {data.settings.marketSchedule.tradeStart} تا {data.settings.marketSchedule.tradeEnd}
+                          {toPersianDigits(data.settings.marketSchedule.tradeStart)} تا {toPersianDigits(data.settings.marketSchedule.tradeEnd)}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-500 dark:text-slate-400">سپری‌شده: </span>
                         <span className="font-mono-num font-medium text-slate-800 dark:text-slate-200">
-                          {marketStatus.elapsedMinutes} دقیقه
+                          {toPersianDigits(marketStatus.elapsedMinutes)} دقیقه
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-500 dark:text-slate-400">باقی‌مانده: </span>
                         <span className="font-mono-num font-medium text-slate-800 dark:text-slate-200">
-                          {marketStatus.remainingMinutes} دقیقه
+                          {toPersianDigits(marketStatus.remainingMinutes)} دقیقه
                         </span>
                       </div>
                     </div>
