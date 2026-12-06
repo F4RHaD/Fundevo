@@ -1,0 +1,358 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  computeDollarizedMarketCap,
+  displayAmountToRial,
+  formatMoney,
+  rialToDisplayAmount,
+} from './currency';
+import {
+  computeMarketStatus,
+  DEFAULT_MARKET_SCHEDULE,
+  formatJalaliDate,
+  jalaliToGregorianIso,
+  toJalali,
+} from './jalali';
+import { evaluateLiquidity } from './liquidity';
+import { computeAggregateMarketPE, computeCAGR, computeRatios, computeRealGrowth } from './ratios';
+import { evaluateBusinessQuality } from './quality';
+import { analyzeDilution, classifyQuadrant, computeBacktestMetrics, computeDCF } from './valuation';
+import { computeAssetComparison, evaluateDividendEligibility } from './assets';
+import type { DailyTradePoint, FinancialStatementPeriod } from './types';
+
+test('Currency conversion converts strictly between Rial and Toman without float drift', () => {
+  assert.equal(rialToDisplayAmount(15_000, 'TOMAN').toNumber(), 1_500);
+  assert.equal(rialToDisplayAmount(15_000, 'RIAL').toNumber(), 15_000);
+  assert.equal(displayAmountToRial(1_500, 'TOMAN'), 15_000);
+  assert.equal(displayAmountToRial(15_000, 'RIAL'), 15_000);
+  assert.match(formatMoney(15_000, 'TOMAN'), /تومان/);
+  assert.match(formatMoney(15_000, 'RIAL'), /ریال/);
+});
+
+test('Dollarized Market Cap uses unified Toman/Rial normalization', () => {
+  // 1,000,000,000,000,000 Rial = 100,000 billion Toman; FX = 800,000 Rial (80,000 Toman) -> 1.25B USD
+  const usd = computeDollarizedMarketCap(1_000_000_000_000_000, 800_000);
+  assert.equal(usd, 1_250_000_000);
+  assert.equal(computeDollarizedMarketCap(1_000_000, 0), null);
+});
+
+test('Jalali calendar & Tehran market hours state machine', () => {
+  const j = toJalali('2025-03-21'); // 1404-01-01 Nowruz
+  assert.deepEqual(j, { jy: 1404, jm: 1, jd: 1 });
+  assert.equal(jalaliToGregorianIso(1404, 1, 1), '2025-03-21');
+  assert.equal(formatJalaliDate('2025-03-21'), '1404/01/01');
+
+  // 2025-04-07 is Monday (trading day). 09:30 Tehran = 06:00 UTC (IRST +03:30)
+  const openUtc = new Date('2025-04-07T06:00:00Z');
+  const openRes = computeMarketStatus(openUtc, DEFAULT_MARKET_SCHEDULE, []);
+  assert.equal(openRes.code, 'OPEN');
+
+  // Pre-open: 08:50 Tehran = 05:20 UTC
+  const preOpenRes = computeMarketStatus(new Date('2025-04-07T05:20:00Z'), DEFAULT_MARKET_SCHEDULE, []);
+  assert.equal(preOpenRes.code, 'PRE_OPEN');
+
+  // Pre-close: 12:25 Tehran = 08:55 UTC
+  const preCloseRes = computeMarketStatus(new Date('2025-04-07T08:55:00Z'), DEFAULT_MARKET_SCHEDULE, []);
+  assert.equal(preCloseRes.code, 'PRE_CLOSE');
+
+  // Holiday override
+  const holRes = computeMarketStatus(openUtc, DEFAULT_MARKET_SCHEDULE, [
+    { id: 'h1', gregorianDate: '2025-04-07', jalaliDate: '1404/01/18', title: 'تعطیل آزمایشی', type: 'OFFICIAL_HOLIDAY' },
+  ]);
+  assert.equal(holRes.code, 'OFFICIAL_HOLIDAY');
+
+  // Remote mismatch detection
+  const mismatchRes = computeMarketStatus(openUtc, DEFAULT_MARKET_SCHEDULE, [], 'CLOSED');
+  assert.equal(mismatchRes.hasRemoteMismatch, true);
+});
+
+test('Liquidity engine distinguishes tradable stock from locked sell queue or spiked illiquid stock', () => {
+  const makeDays = (count: number, override: (i: number) => Partial<DailyTradePoint>): DailyTradePoint[] =>
+    Array.from({ length: count }, (_, i) => ({
+      date: `2025-01-${String((i % 28) + 1).padStart(2, '0')}`,
+      closePriceRial: 10_000,
+      tradeVolume: 20_000_000,
+      tradeValueRial: 200_000_000_000,
+      isHalted: false,
+      hasBuyQueue: false,
+      hasSellQueue: false,
+      isLockedBuyQueue: false,
+      isLockedSellQueue: false,
+      queueVolume: 0,
+      queueValueRial: 0,
+      bestBidRial: 9980,
+      bestAskRial: 10010,
+      ...override(i),
+    }));
+
+  const liquid = evaluateLiquidity({
+    history: makeDays(60, () => ({})),
+    sharesOutstanding: 10_000_000_000,
+    freeFloatPct: 25,
+    isCurrentlyHalted: false,
+  });
+  assert.equal(liquid.status, 'TRADABLE');
+  assert.ok(liquid.score >= 70);
+
+  // Locked sell queue 60% of days -> NOT_TRADABLE
+  const lockedSell = evaluateLiquidity({
+    history: makeDays(60, (i) =>
+      i % 2 === 0
+        ? { isLockedSellQueue: true, hasSellQueue: true, tradeVolume: 50_000, tradeValueRial: 500_000_000 }
+        : {}
+    ),
+    sharesOutstanding: 10_000_000_000,
+    freeFloatPct: 25,
+    isCurrentlyHalted: false,
+  });
+  assert.equal(lockedSell.status, 'NOT_TRADABLE');
+  assert.ok(lockedSell.hardFilterFailures.length > 0);
+
+  // Few anomalous spikes with tiny median -> NOT_TRADABLE
+  const spiked = evaluateLiquidity({
+    history: makeDays(60, (i) =>
+      i >= 57
+        ? { tradeVolume: 100_000_000, tradeValueRial: 1_000_000_000_000 }
+        : { tradeVolume: 100_000, tradeValueRial: 1_000_000_000 }
+    ),
+    sharesOutstanding: 10_000_000_000,
+    freeFloatPct: 25,
+    isCurrentlyHalted: false,
+  });
+  assert.equal(spiked.status, 'NOT_TRADABLE');
+});
+
+test('Aggregate Market P/E uses Sum(MarketCap) / Sum(Ordinary Net Income) and handles loss makers', () => {
+  const res = computeAggregateMarketPE([
+    { marketCapRial: 1000, netIncomeOrdinaryRial: 100 }, // individual P/E = 10
+    { marketCapRial: 3000, netIncomeOrdinaryRial: 150 }, // individual P/E = 20
+    { marketCapRial: 500, netIncomeOrdinaryRial: -50 },  // loss maker
+  ]);
+  // Total cap = 4500, Total NI = 200 -> 22.5 (NOT simple average!)
+  assert.equal(res.aggregatePE, 22.5);
+  // Ex-loss: Cap = 4000, NI = 250 -> 16.0
+  assert.equal(res.exLossPE, 16);
+  assert.equal(res.lossMakingCount, 1);
+});
+
+test('Financial Ratios, Real Growth, and Earnings Quality Red Flags work deterministically', () => {
+  const baseStmt: FinancialStatementPeriod = {
+    periodLabel: '1402',
+    fiscalYearEndJalali: '1402/12/29',
+    isConsolidated: true,
+    isAudited: true,
+    reportVersion: 1,
+    isRestated: false,
+    revenue: 1000,
+    cogs: 600,
+    grossProfit: 400,
+    sgaExpenses: 100,
+    operatingIncome: 300,
+    interestExpense: 20,
+    depreciationAmortization: 50,
+    nonOperatingIncome: 0,
+    assetSaleGain: 0,
+    fxGainLoss: 0,
+    investmentIncome: 0,
+    nonRecurringLosses: 0,
+    taxExpense: 60,
+    netIncome: 220,
+    netIncomeAttributableToParent: 220,
+    sharesOutstanding: 100,
+    cashAndEquivalents: 150,
+    excessCash: 100,
+    accountsReceivable: 120,
+    inventory: 100,
+    currentAssets: 450,
+    fixedAssets: 550,
+    totalAssets: 1000,
+    accountsPayable: 80,
+    currentLiabilities: 200,
+    shortTermDebt: 50,
+    longTermDebt: 100,
+    totalLiabilities: 350,
+    commonEquity: 650,
+    minorityInterest: 0,
+    preferredEquity: 0,
+    cfo: 260,
+    capex: 80,
+    dividendsPaid: 100,
+  };
+  const currStmt: FinancialStatementPeriod = {
+    ...baseStmt,
+    periodLabel: '1403',
+    revenue: 1400, // +40% nominal
+    netIncome: 200,
+    netIncomeAttributableToParent: 200,
+    cfo: -50, // Positive Net Income, Negative CFO -> Red Flag!
+    accountsReceivable: 300, // +150% AR vs +40% revenue -> WC Warning!
+  };
+
+  const ratios = computeRatios({ statements: [baseStmt, currStmt], industry: 'MANUFACTURING', inflationPct: 40 });
+  // +40% nominal at 40% inflation = 0% real growth
+  assert.equal(ratios.realRevenueGrowthPct, 0);
+  assert.ok(ratios.workingCapitalWarnings.length >= 2);
+  assert.equal(computeCAGR(-100, 200, 3), null);
+  assert.equal(computeRealGrowth(40, 40), 0);
+
+  const quality = evaluateBusinessQuality({
+    industry: 'MANUFACTURING',
+    ratios,
+    statements: [baseStmt, currStmt],
+    auditReport: {
+      opinion: 'UNQUALIFIED',
+      opinionLabelFa: 'مقبول',
+      qualifiedClausesCount: 0,
+      emphasisOfMatterCount: 0,
+      goingConcernFlag: false,
+      contingentLiabilitiesNote: '',
+      relatedPartyTransactionsFlag: false,
+      restatementFlag: false,
+      doubtfulReceivablesFlag: false,
+      scopeLimitationFlag: false,
+      summaryNotes: [],
+    },
+    moatProfile: [],
+    capitalAllocation: {
+      dividendPolicySummary: '',
+      reinvestmentQualityScore: 7,
+      capitalRaiseDisciplineScore: 7,
+      relatedPartyRiskScore: 8,
+      notes: '',
+    },
+  });
+  assert.ok(quality.qualityScore <= 58); // Capped due to positive NI with negative CFO
+  assert.ok(quality.redFlags.length >= 1);
+});
+
+test('DCF, 4-Quadrant Classification, Dilution, and Backtesting math', () => {
+  const dcf = computeDCF({
+    fcffForecastsRial: [100, 110, 121, 133, 146],
+    waccPct: 30,
+    terminalGrowthPct: 15,
+    netDebtRial: 100,
+    minorityInterestRial: 0,
+    preferredEquityRial: 0,
+    sharesOutstanding: 100,
+  });
+  assert.ok(dcf.intrinsicPerShareRial !== null && dcf.intrinsicPerShareRial > 0);
+
+  const invalidDcf = computeDCF({
+    fcffForecastsRial: [100],
+    waccPct: 20,
+    terminalGrowthPct: 25,
+    netDebtRial: 0,
+    minorityInterestRial: 0,
+    preferredEquityRial: 0,
+    sharesOutstanding: 100,
+  });
+  assert.equal(invalidDcf.intrinsicPerShareRial, null);
+
+  assert.equal(
+    classifyQuadrant({ qualityScore: 78, dataConfidencePct: 90, marginOfSafetyPct: 32 }).quadrant,
+    'HIGH_QUALITY_UNDERVALUED'
+  );
+  assert.equal(
+    classifyQuadrant({ qualityScore: 78, dataConfidencePct: 90, marginOfSafetyPct: -12 }).quadrant,
+    'HIGH_QUALITY_OVERVALUED'
+  );
+  assert.equal(
+    classifyQuadrant({ qualityScore: 60, dataConfidencePct: 90, marginOfSafetyPct: 30 }).quadrant,
+    'NEEDS_REVIEW'
+  );
+
+  const dil = analyzeDilution({
+    oldShares: 1000,
+    newSharesAdded: 1000,
+    netIncomeRial: 2_000_000,
+    equityValueBeforeRial: 10_000_000,
+    cashRaisedRial: 1_000_000,
+  });
+  assert.equal(dil.newTotalShares, 2000);
+  assert.equal(dil.oldEpsRial, 2000);
+  assert.equal(dil.newEpsRial, 1000);
+  assert.equal(dil.theoreticalExRightValuePerShareRial, 5500);
+
+  const bt = computeBacktestMetrics([
+    { forecast: 110, actual: 100 },
+    { forecast: 90, actual: 100 },
+  ]);
+  assert.equal(bt.mae, 10);
+  assert.equal(bt.rmse, 10);
+  assert.equal(bt.mapePct, 10);
+});
+
+test('Asset comparison and Dividend eligibility logic', () => {
+  const res = computeAssetComparison({
+    seriesList: [
+      {
+        id: 'usd',
+        nameFa: 'دلار آزاد',
+        category: 'FX',
+        qualityTier: 'DEALER_BENCHMARK',
+        qualityLabelFa: 'مرجع معتبر',
+        source: 'Investats',
+        methodologyNote: '',
+        unit: 'RIAL',
+        points: [
+          { date: '2024-01-01', value: 500_000 },
+          { date: '2025-01-01', value: 800_000 },
+        ],
+      },
+    ],
+    startDate: '2024-01-01',
+    endDate: '2025-01-01',
+    initialCapitalRial: 1_000_000_000,
+  });
+  assert.equal(res.rows[0].returnPct, 60);
+  assert.equal(res.rows[0].finalCapitalRial, 1_600_000_000);
+
+  const eligOk = evaluateDividendEligibility(
+    {
+      id: 'e1',
+      companyId: 'c1',
+      symbol: 'فولاد',
+      companyNameFa: 'فولاد مبارکه',
+      eventType: 'AGM_DIVIDEND',
+      agmDate: '2025-07-15',
+      lastTradingDateBeforeHalt: '2025-07-12',
+      haltDate: '2025-07-13',
+      reopenDate: '2025-07-17',
+      approvedDpsRial: 900,
+      epsRial: 1200,
+      payoutRatioPct: 75,
+      paymentStatus: 'SCHEDULED',
+      codalUrl: 'https://codal.ir',
+      source: 'کدال',
+      notes: '',
+      isManual: false,
+    },
+    '2025-07-12'
+  );
+  assert.equal(eligOk.isEligible, true);
+  assert.equal(eligOk.canSellAfterAgm, true);
+
+  const eligLate = evaluateDividendEligibility(
+    {
+      id: 'e1',
+      companyId: 'c1',
+      symbol: 'فولاد',
+      companyNameFa: 'فولاد مبارکه',
+      eventType: 'AGM_DIVIDEND',
+      agmDate: '2025-07-15',
+      lastTradingDateBeforeHalt: '2025-07-12',
+      haltDate: '2025-07-13',
+      reopenDate: '2025-07-17',
+      approvedDpsRial: 900,
+      epsRial: 1200,
+      payoutRatioPct: 75,
+      paymentStatus: 'SCHEDULED',
+      codalUrl: 'https://codal.ir',
+      source: 'کدال',
+      notes: '',
+      isManual: false,
+    },
+    '2025-07-17'
+  );
+  assert.equal(eligLate.isEligible, false);
+});

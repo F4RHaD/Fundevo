@@ -1,0 +1,581 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { ArrowUpLeft, Calculator } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import {
+  computeDollarizedMarketCap,
+  formatMoney,
+  formatNumber,
+  formatPct,
+  formatUsd,
+  rialToDisplayAmount,
+  unitLabelFa,
+} from '../domain/currency';
+import { formatJalaliDate } from '../domain/jalali';
+
+type ChartMetric = 'MARKET_CAP_USD' | 'MARKET_CAP_LOCAL' | 'MARKET_PE' | 'INDICES' | 'TRADING_FLOW';
+type TimeRange = '1Y' | '3Y' | '5Y' | '10Y';
+
+export const DashboardPage: React.FC = () => {
+  const { data, openCompanyDetail, setAuditFormulaKey, setActiveSection } = useApp();
+  const [chartMetric, setChartMetric] = useState<ChartMetric>('MARKET_CAP_USD');
+  const [timeRange, setTimeRange] = useState<TimeRange>('10Y');
+  const [usdBasis, setUsdBasis] = useState<'FREE' | 'CENTER'>('FREE');
+
+  const marketHistory = data?.marketHistory ?? [];
+  const analyzedCompanies = data?.analyzedCompanies ?? [];
+  const dividendEvents = data?.dividendEvents ?? [];
+  const unit = data?.settings.currencyUnit ?? 'TOMAN';
+  const decimals = data?.settings.decimals ?? 2;
+
+  const filteredHistory = useMemo(() => {
+    const cutoffYears: Record<TimeRange, number> = {
+      '1Y': 1,
+      '3Y': 3,
+      '5Y': 5,
+      '10Y': 12,
+    };
+    const nowYear = 2026;
+    const minYear = nowYear - cutoffYears[timeRange];
+    return marketHistory
+      .filter((pt) => Number(pt.date.slice(0, 4)) >= minYear)
+      .map((pt) => {
+        const totalCapRial = pt.bourseCapRial + pt.farabourseCapRial;
+        const usdRate = usdBasis === 'FREE' ? pt.freeUsdRial : pt.centerUsdRial;
+        const usdCapBillions = (computeDollarizedMarketCap(totalCapRial, usdRate) ?? 0) / 1e9;
+        return {
+          ...pt,
+          jalaliLabel: formatJalaliDate(pt.date),
+          totalCapHemmat: Number(rialToDisplayAmount(totalCapRial, unit).div(1e12).toFixed(1)),
+          usdCapBillions: Number(usdCapBillions.toFixed(1)),
+          dailyValHemmat: Number(rialToDisplayAmount(pt.dailyValueRial, unit).div(1e12).toFixed(2)),
+          retailFlowBillions: Number(rialToDisplayAmount(pt.retailNetFlowRial, unit).div(1e9).toFixed(0)),
+        };
+      });
+  }, [marketHistory, timeRange, usdBasis, unit]);
+
+  const topOpportunities = useMemo(() => {
+    return analyzedCompanies
+      .filter((a) => a.liquidity.status !== 'NOT_TRADABLE')
+      .sort((a, b) => b.quality.qualityScore + (b.valuation.marginOfSafetyPct ?? -50) - (a.quality.qualityScore + (a.valuation.marginOfSafetyPct ?? -50)))
+      .slice(0, 5);
+  }, [analyzedCompanies]);
+
+  const upcomingDividends = useMemo(() => {
+    return dividendEvents.filter((d) => d.paymentStatus !== 'PAID').slice(0, 4);
+  }, [dividendEvents]);
+
+  if (!data) return null;
+  const { marketOverview, latestRates, fxAlerts } = data;
+
+  return (
+    <div className="space-y-6">
+      {/* FX Divergence / Stale Alerts if any */}
+      {fxAlerts.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <span className="font-bold">هشدار نرخ ارز: </span>
+            <span>{fxAlerts[0]}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveSection('fx')}
+            className="font-semibold underline hover:no-underline whitespace-nowrap"
+          >
+            بررسی در مدیریت نرخ ارز
+          </button>
+        </div>
+      )}
+
+      {/* Primary KPI Row: Market Size & Dollarized Cap */}
+      <section aria-label="اندازه و ارزش دلاری بازار">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            اندازه و ارزش دلاری بازار سرمایه
+          </h2>
+          <button
+            type="button"
+            onClick={() => setAuditFormulaKey('MARKET_CAP_USD')}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:text-teal-800 dark:text-teal-400"
+          >
+            <Calculator className="h-3.5 w-3.5" />
+            <span>ممیزی فرمول ارزش دلاری</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              ارزش کل بورس و فرابورس
+            </div>
+            <div className="mt-2 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap">
+              {formatMoney(marketOverview.totalMarketCapRial, unit, { compact: true, decimals })}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="whitespace-nowrap">بورس: {formatMoney(marketOverview.bourseCapRial, unit, { compact: true, includeUnit: false })}</span>
+              <span>·</span>
+              <span className="whitespace-nowrap">فرابورس: {formatMoney(marketOverview.farabourseCapRial, unit, { compact: true, includeUnit: false })}</span>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              ارزش دلاری بازار (دلار آزاد)
+            </div>
+            <div className="mt-2 font-mono-num text-xl font-bold text-teal-700 dark:text-teal-400 whitespace-nowrap">
+              {formatUsd(marketOverview.dollarizedFreeUsd)}
+            </div>
+            <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              مبنا: {latestRates.freeUsd ? formatMoney(latestRates.freeUsd.rateValueRial, unit) : 'ناموجود'} · {latestRates.freeUsd?.source ?? 'نامشخص'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              ارزش دلاری بازار (حواله مرکز مبادله)
+            </div>
+            <div className="mt-2 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap">
+              {formatUsd(marketOverview.dollarizedCenterUsd)}
+            </div>
+            <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+              مبنا: {latestRates.centerRemittanceUsd ? formatMoney(latestRates.centerRemittanceUsd.rateValueRial, unit) : 'ناموجود'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              ارزش معاملات روزانه و میانگین ۳۰ روزه
+            </div>
+            <div className="mt-2 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap">
+              {formatMoney(marketOverview.dailyTradingValueRial, unit, { compact: true })}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="whitespace-nowrap">میانگین ۳۰ روزه: {formatMoney(marketOverview.avg30dTradingValueRial, unit, { compact: true, includeUnit: false })}</span>
+              <span>·</span>
+              <span className="whitespace-nowrap">{marketOverview.activeSymbolsCount} نماد فعال</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Market Valuation & Trading Breadth Grid */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Market Valuation (5 cols) */}
+        <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              شاخص‌های ارزش‌گذاری تجمیعی بازار
+            </h3>
+            <button
+              type="button"
+              onClick={() => setAuditFormulaKey('MARKET_AGGREGATE_PE')}
+              className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-400"
+            >
+              روش محاسبه P/E
+            </button>
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-4">
+            <div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">P/E تجمیعی کل بازار</div>
+              <div className="mt-1 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-50">
+                {formatNumber(marketOverview.aggregatePE, 2)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                مجموع ارزش بازار ÷ مجموع سود خالص
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">P/E بدون شرکت‌های زیان‌ده</div>
+              <div className="mt-1 font-mono-num text-2xl font-bold text-teal-700 dark:text-teal-400">
+                {formatNumber(marketOverview.exLossPE, 2)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                P/E فوروارد برآوردی: {formatNumber(marketOverview.forwardMarketPE, 1)}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 text-xs dark:border-slate-800">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500 dark:text-slate-400">میانگین ۵ ساله P/E</span>
+              <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                {formatNumber(marketOverview.historical5yAvgPE, 2)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500 dark:text-slate-400">میانگین ۱۰ ساله P/E</span>
+              <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                {formatNumber(marketOverview.historical10yAvgPE, 2)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500 dark:text-slate-400">نسبت P/S بازار</span>
+              <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                {formatNumber(marketOverview.marketPriceToSales, 2)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500 dark:text-slate-400">ارزش بازار به GDP</span>
+              <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                {formatPct(marketOverview.marketCapToGdpPct, 1)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Trading Status Indicators (7 cols) */}
+        <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              شاخص‌های وضعیت معاملات و عمق کلی بازار
+            </h3>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              {marketOverview.listedCompaniesCount} شرکت پذیرفته‌شده
+            </span>
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
+            <div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">شاخص کل</div>
+              <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
+                {formatNumber(marketOverview.tedpix, 0)}
+              </div>
+              <div className="mt-0.5 font-mono-num text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                {formatPct(marketOverview.tedpixDailyChangePct, 2, true)}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">شاخص کل هم‌وزن</div>
+              <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
+                {formatNumber(marketOverview.equalWeightedIndex, 0)}
+              </div>
+              <div className="mt-0.5 font-mono-num text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                {formatPct(marketOverview.equalWeightedDailyChangePct, 2, true)}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">ورود/خروج پول حقیقی</div>
+              <div
+                className={`mt-1 font-mono-num text-base sm:text-lg font-bold whitespace-nowrap ${
+                  marketOverview.retailNetMoneyFlowRial >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {formatMoney(marketOverview.retailNetMoneyFlowRial, unit, { compact: true })}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                معاملات خرد: {formatMoney(marketOverview.retailTradingValueRial, unit, { compact: true, includeUnit: false })}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 text-xs sm:grid-cols-4 dark:border-slate-800">
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">مثبت / منفی</div>
+              <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                {marketOverview.positiveSymbolsCount} / {marketOverview.negativeSymbolsCount}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">صف خرید / فروش</div>
+              <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                {marketOverview.buyQueuesCount} / {marketOverview.sellQueuesCount}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">ارزش صف خرید</div>
+              <div className="mt-1 font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
+                {formatMoney(marketOverview.buyQueuesValueRial, unit, { compact: true, includeUnit: false })}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">بالای MA50 / MA200</div>
+              <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                {formatPct(marketOverview.aboveMa50Pct, 0)} / {formatPct(marketOverview.aboveMa200Pct, 0)}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Historical Interactive Market Chart */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4 dark:border-slate-800">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              نمودارهای تاریخی بازار سرمایه
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              {chartMetric === 'MARKET_CAP_USD'
+                ? `مبنای نرخ ارز محاسبه ارزش دلاری: ${usdBasis === 'FREE' ? 'دلار آزاد' : 'حواله مرکز مبادله'}`
+                : `واحد نمایش مبالغ: ${unitLabelFa(unit)}`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Metric Selector */}
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+              {(
+                [
+                  ['MARKET_CAP_USD', 'ارزش دلاری'],
+                  ['MARKET_CAP_LOCAL', 'ارزش بازار'],
+                  ['MARKET_PE', 'P/E بازار'],
+                  ['INDICES', 'شاخص کل و هم‌وزن'],
+                  ['TRADING_FLOW', 'ارزش معاملات و پول حقیقی'],
+                ] as [ChartMetric, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setChartMetric(key)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    chartMetric === key
+                      ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {chartMetric === 'MARKET_CAP_USD' && (
+              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setUsdBasis('FREE')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                    usdBasis === 'FREE'
+                      ? 'bg-teal-700 text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  دلار آزاد
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUsdBasis('CENTER')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                    usdBasis === 'CENTER'
+                      ? 'bg-teal-700 text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  مرکز مبادله
+                </button>
+              </div>
+            )}
+
+            {/* Timeframe Selector */}
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+              {(['1Y', '3Y', '5Y', '10Y'] as TimeRange[]).map((tr) => (
+                <button
+                  key={tr}
+                  type="button"
+                  onClick={() => setTimeRange(tr)}
+                  className={`rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap ${
+                    timeRange === tr
+                      ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {tr === '1Y' ? '۱ سال' : tr === '3Y' ? '۳ سال' : tr === '5Y' ? '۵ سال' : '۱۰ سال'}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4 h-72 w-full" dir="ltr">
+          <ResponsiveContainer width="100%" height="100%">
+            {chartMetric === 'MARKET_CAP_USD' ? (
+              <AreaChart data={filteredHistory}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} unit="B$" />
+                <Tooltip
+                  formatter={(value) => [`${Number(value ?? 0)} میلیارد دلار`, 'ارزش دلاری بازار']}
+                  labelFormatter={(l) => `تاریخ: ${l}`}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="usdCapBillions"
+                  stroke="#0f766e"
+                  fill="#0f766e"
+                  fillOpacity={0.14}
+                  strokeWidth={2}
+                />
+              </AreaChart>
+            ) : chartMetric === 'MARKET_CAP_LOCAL' ? (
+              <AreaChart data={filteredHistory}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} />
+                <Tooltip
+                  formatter={(value) => [`${formatNumber(Number(value ?? 0), 1)} همت ${unitLabelFa(unit)}`, 'ارزش کل بازار']}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="totalCapHemmat"
+                  stroke="#0284c7"
+                  fill="#0284c7"
+                  fillOpacity={0.14}
+                  strokeWidth={2}
+                />
+              </AreaChart>
+            ) : chartMetric === 'MARKET_PE' ? (
+              <LineChart data={filteredHistory}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} />
+                <Tooltip />
+                <Line type="monotone" dataKey="marketPE" name="P/E کل بازار" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 3 }} />
+                <Line type="monotone" dataKey="exLossPE" name="P/E بدون زیان‌ده" stroke="#d97706" strokeWidth={2} dot={{ r: 2 }} />
+              </LineChart>
+            ) : chartMetric === 'INDICES' ? (
+              <LineChart data={filteredHistory}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} />
+                <Tooltip />
+                <Line type="monotone" dataKey="tedpix" name="شاخص کل" stroke="#0f766e" strokeWidth={2.5} />
+                <Line type="monotone" dataKey="equalWeighted" name="هم‌وزن" stroke="#6366f1" strokeWidth={2} />
+              </LineChart>
+            ) : (
+              <BarChart data={filteredHistory}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} />
+                <Tooltip />
+                <Bar dataKey="dailyValHemmat" name={`ارزش معاملات (همت ${unitLabelFa(unit)})`} fill="#0f766e" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            )}
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      {/* Bottom Two-Column Summary: Top Screened Opportunities + Upcoming Dividends */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              منتخب غربالگری بنیادی (عبور از فیلتر نقدشوندگی)
+            </h3>
+            <button
+              type="button"
+              onClick={() => setActiveSection('screener')}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+            >
+              <span>مشاهده ماتریس چهارگانه</span>
+              <ArrowUpLeft className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-right text-xs">
+              <thead>
+                <tr className="border-b border-slate-100 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <th className="py-2.5 font-medium">نماد / شرکت</th>
+                  <th className="py-2.5 font-medium">امتیاز کیفیت</th>
+                  <th className="py-2.5 font-medium">قیمت ({unitLabelFa(unit)})</th>
+                  <th className="py-2.5 font-medium">ارزش ذاتی</th>
+                  <th className="py-2.5 font-medium">حاشیه امنیت</th>
+                  <th className="py-2.5 font-medium">وضعیت چهارگانه</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {topOpportunities.map((item) => (
+                  <tr key={item.company.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                    <td className="py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => openCompanyDetail(item.company.id)}
+                        className="text-right font-bold text-teal-700 hover:underline dark:text-teal-400"
+                      >
+                        {item.company.symbol}
+                      </button>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.company.nameFa}</div>
+                    </td>
+                    <td className="py-2.5 font-mono-num font-semibold">{item.quality.qualityScore}</td>
+                    <td className="py-2.5 font-mono-num">{formatMoney(item.company.currentPriceRial, unit, { includeUnit: false })}</td>
+                    <td className="py-2.5 font-mono-num font-semibold">
+                      {formatMoney(item.valuation.primaryIntrinsicPerShareRial, unit, { includeUnit: false })}
+                    </td>
+                    <td
+                      className={`py-2.5 font-mono-num font-semibold ${
+                        (item.valuation.marginOfSafetyPct ?? 0) >= 25
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : (item.valuation.marginOfSafetyPct ?? 0) < 10
+                          ? 'text-rose-700 dark:text-rose-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {formatPct(item.valuation.marginOfSafetyPct, 1, true)}
+                    </td>
+                    <td className="py-2.5 text-slate-700 dark:text-slate-300">{item.quadrantLabelFa}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              مجامع و تقسیم سودهای پیش‌رو
+            </h3>
+            <button
+              type="button"
+              onClick={() => setActiveSection('calendar')}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+            >
+              <span>تقویم شمسی</span>
+              <ArrowUpLeft className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+            {upcomingDividends.map((ev) => (
+              <div key={ev.id} className="py-3 flex items-center justify-between gap-3 text-xs">
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100">
+                    {ev.symbol} · {ev.companyNameFa}
+                  </div>
+                  <div className="mt-1 text-slate-500 dark:text-slate-400">
+                    آخرین روز خرید: {formatJalaliDate(ev.lastTradingDateBeforeHalt)} · مجمع: {formatJalaliDate(ev.agmDate)}
+                  </div>
+                </div>
+                <div className="text-left shrink-0">
+                  <div className="font-mono-num font-bold text-teal-700 dark:text-teal-400">
+                    DPS: {formatMoney(ev.approvedDpsRial, unit)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    تقسیم: {formatPct(ev.payoutRatioPct, 0)}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+};
