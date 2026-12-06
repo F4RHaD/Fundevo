@@ -10,9 +10,9 @@
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
-    "build:server": "esbuild server.ts --bundle --platform=node --packages=external --format=esm --outfile=dist-electron/server.mjs",
+    "build:server": "esbuild server/desktopServer.ts --bundle --platform=node --format=cjs --outfile=dist-electron/server.cjs",
     "build:desktop": "npm run build && npm run build:server",
-    "pack:win": "npm run build:desktop && electron-builder --win portable --publish never",
+    "pack:win": "npm run build:desktop && electron-builder --win --publish never",
     "pack:linux": "npm run build:desktop && electron-builder --linux AppImage --publish never",
     "pack:mac": "npm run build:desktop && electron-builder --mac zip --publish never",
     "preview": "vite preview",
@@ -64,18 +64,50 @@
       "dist/**/*",
       "dist-electron/**/*",
       "electron/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*"
     ],
     "win": {
+      "icon": "electron/assets/icon.ico",
       "target": [
-        "portable"
-      ],
-      "artifactName": "${productName}-Portable-${version}-win-${arch}.${ext}"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "installerIcon": "electron/assets/icon.ico",
+      "uninstallerIcon": "electron/assets/icon.ico",
+      "installerHeaderIcon": "electron/assets/icon.ico",
+      "artifactName": "${productName}-Setup-${version}-win-${arch}.${ext}"
     },
     "portable": {
       "artifactName": "${productName}-Portable-${version}-win-${arch}.${ext}"
     },
+    "zip": {
+      "artifactName": "${productName}-Portable-${version}-win-${arch}.${ext}"
+    },
     "linux": {
+      "icon": "electron/assets/icon.png",
       "target": [
         "AppImage"
       ],
@@ -83,6 +115,7 @@
       "artifactName": "${productName}-Portable-${version}-linux-${arch}.${ext}"
     },
     "mac": {
+      "icon": "electron/assets/icon.png",
       "target": [
         "zip"
       ],

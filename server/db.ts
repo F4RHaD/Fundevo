@@ -22,7 +22,7 @@ import {
   SEED_PORTFOLIO,
 } from './seedData';
 
-const DB_PATH = process.env.FUNDEVO_DB_PATH || path.resolve(process.cwd(), 'data', 'fundevo.db');
+const DEFAULT_DB_PATH = process.env.FUNDEVO_DB_PATH || path.resolve(process.cwd(), 'data', 'fundevo.db');
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   currencyUnit: 'TOMAN',
@@ -64,10 +64,18 @@ export interface SavedScreenerFilter {
 class FundevoDatabase {
   public db: DatabaseSync;
 
-  constructor() {
-    fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-    this.db = new DatabaseSync(DB_PATH);
-    this.db.exec('PRAGMA journal_mode = WAL;');
+  constructor(dbPath: string = DEFAULT_DB_PATH) {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    this.db = new DatabaseSync(dbPath);
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL;');
+    } catch {
+      try {
+        this.db.exec('PRAGMA journal_mode = DELETE;');
+      } catch {
+        // Ignore if filesystem does not support journal mode change
+      }
+    }
     this.initSchema();
     this.seedIfEmpty();
   }
@@ -538,4 +546,38 @@ class FundevoDatabase {
   }
 }
 
-export const db = new FundevoDatabase();
+let _instance: FundevoDatabase | null = null;
+let _resolvedDbPath: string | null = null;
+
+export function initDatabase(dbPath?: string): FundevoDatabase {
+  const target =
+    dbPath || process.env.FUNDEVO_DB_PATH || path.resolve(process.cwd(), 'data', 'fundevo.db');
+  if (_instance && _resolvedDbPath === target) {
+    return _instance;
+  }
+  if (_instance) {
+    try {
+      _instance.db.close();
+    } catch {
+      // ignore close error
+    }
+  }
+  _resolvedDbPath = target;
+  _instance = new FundevoDatabase(target);
+  return _instance;
+}
+
+export function getDb(): FundevoDatabase {
+  if (!_instance) {
+    return initDatabase();
+  }
+  return _instance;
+}
+
+export const db: FundevoDatabase = new Proxy({} as FundevoDatabase, {
+  get(_target, prop) {
+    const inst = getDb();
+    const value = Reflect.get(inst, prop, inst);
+    return typeof value === 'function' ? value.bind(inst) : value;
+  },
+});

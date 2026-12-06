@@ -1,4 +1,4 @@
-name: Build Portable Desktop App
+name: Build Setup & Portable Desktop App
 
 on:
   push:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   verify:
-    name: Verify Tests, Lint & Bundle
+    name: Verify Tests, Lint & Standalone Bundle
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,9 +24,33 @@ jobs:
       - run: npm test
       - run: npm run lint
       - run: npm run build:desktop
+      - name: Verify Standalone CJS Server Bundle
+        run: |
+          mkdir -p /tmp/isolated-smoke/dist
+          cp -r dist/* /tmp/isolated-smoke/dist/
+          cp dist-electron/server.cjs /tmp/isolated-smoke/server.cjs
+          node -e '
+            const { startDesktopServer } = require("/tmp/isolated-smoke/server.cjs");
+            (async () => {
+              const { server, port } = await startDesktopServer({
+                port: 0,
+                host: "127.0.0.1",
+                distDir: "/tmp/isolated-smoke/dist",
+                dbPath: "/tmp/isolated-smoke/test.db",
+              });
+              const h = await fetch("http://127.0.0.1:" + port + "/api/health").then(r => r.json());
+              const b = await fetch("http://127.0.0.1:" + port + "/api/bootstrap").then(r => r.json());
+              const html = await fetch("http://127.0.0.1:" + port + "/").then(r => r.text());
+              if (!h.ok || !Array.isArray(b.analyzedCompanies) || !html.includes("Fundevo")) {
+                throw new Error("Standalone server verification failed");
+              }
+              console.log("Verified standalone CJS server on port", port, "companies:", b.analyzedCompanies.length);
+              server.close();
+            })();
+          '
 
-  build-windows-portable:
-    name: Build Windows Portable (.exe)
+  build-windows:
+    name: Build Windows Setup & Portable
     needs: verify
     runs-on: windows-latest
     steps:
@@ -35,16 +59,36 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --legacy-peer-deps
-      - name: Build Windows Portable
+      - name: Build Windows Setup (NSIS) & Portable (ZIP + EXE)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run pack:win
+      - name: Smoke Test Packaged Windows Executable (Fundevo.exe)
+        shell: powershell
+        run: |
+          $env:FUNDEVO_SMOKE_TEST = '1'
+          $env:FUNDEVO_DATA_DIR = "$env:RUNNER_TEMP\fundevo-smoke-data"
+          $proc = Start-Process -FilePath ".\release\win-unpacked\Fundevo.exe" -NoNewWindow -PassThru
+          if (-not $proc.WaitForExit(35000)) {
+            $proc.Kill()
+            throw "Fundevo.exe smoke test timed out after 35s"
+          }
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path "$env:RUNNER_TEMP\fundevo-smoke-data\desktop-startup.log") {
+              Get-Content "$env:RUNNER_TEMP\fundevo-smoke-data\desktop-startup.log"
+            }
+            throw "Fundevo.exe exited with code $($proc.ExitCode)"
+          }
+          Get-Content "$env:RUNNER_TEMP\fundevo-smoke-data\desktop-startup.log"
       - uses: actions/upload-artifact@v4
         with:
-          name: Fundevo-Portable-Windows
-          path: release/*.exe
+          name: Fundevo-Windows-Builds
+          path: |
+            release/Fundevo-Setup-*.exe
+            release/Fundevo-Portable-*.exe
+            release/Fundevo-Portable-*.zip
 
-  build-linux-portable:
+  build-linux:
     name: Build Linux Portable (.AppImage)
     needs: verify
     runs-on: ubuntu-latest
@@ -58,14 +102,19 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run pack:linux
+      - name: Smoke Test Packaged Linux Unpacked Binary
+        run: |
+          mkdir -p /tmp/linux-smoke-data
+          FUNDEVO_SMOKE_TEST=1 FUNDEVO_DATA_DIR=/tmp/linux-smoke-data xvfb-run -a ./release/linux-unpacked/fundevo --no-sandbox
+          cat /tmp/linux-smoke-data/desktop-startup.log
       - uses: actions/upload-artifact@v4
         with:
-          name: Fundevo-Portable-Linux
+          name: Fundevo-Linux-Builds
           path: release/*.AppImage
 
   publish-release:
-    name: Publish Portable Release
-    needs: [build-windows-portable, build-linux-portable]
+    name: Publish Desktop Release
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,13 +125,19 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'portable-latest' }}
-          name: Fundevo Portable (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest' }})
+          name: Fundevo Desktop (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest' }})
           body: |
-            نسخه پرتابل نرم‌افزار دسکتاپ **Fundevo** (بدون نیاز به نصب و همراه با پایگاه‌داده SQLite محلی، فونت وزیرمتن و اعداد فارسی).
-            - ویندوز: فایل `Fundevo-Portable-*.exe` را مستقیماً اجرا کنید.
-            - لینوکس: فایل `Fundevo-Portable-*.AppImage` را اجرایی کرده و باز کنید.
+            نسخه دسکتاپ **Fundevo** (همراه با آیکن اختصاصی، فونت داخلی وزیرمتن، اعداد فارسی و پایگاه‌داده محلی SQLite):
+
+            ### ویندوز (Windows x64)
+            - **نسخه نصبی (Setup Installer)**: فایل `Fundevo-Setup-1.0.0-win-x64.exe` (دارای ویزارد نصب، میانبر دسکتاپ و منوی استارت)
+            - **نسخه پرتابل پوشه‌ای (توصیه‌شده برای پرتابل)**: فایل `Fundevo-Portable-1.0.0-win-x64.zip` را اکسترکت کنید و مستقیماً `Fundevo.exe` را بدون نصب اجرا کنید (داده‌ها کنار برنامه در `fundevo-data` ذخیره می‌شوند).
+            - **نسخه پرتابل تک‌فایل**: فایل `Fundevo-Portable-1.0.0-win-x64.exe`
+
+            ### لینوکس (Linux x86_64)
+            - **نسخه پرتابل AppImage**: فایل `Fundevo-Portable-1.0.0-linux-x86_64.AppImage`
           files: |
-            artifacts/Fundevo-Portable-Windows/*.exe
-            artifacts/Fundevo-Portable-Linux/*.AppImage
+            artifacts/Fundevo-Windows-Builds/*
+            artifacts/Fundevo-Linux-Builds/*
           prerelease: false
           make_latest: true
