@@ -69,6 +69,7 @@
     ],
     "win": {
       "icon": "electron/assets/icon.ico",
+      "artifactName": "${productName}-Portable-${version}-win-${arch}.${ext}",
       "target": [
         {
           "target": "nsis",
@@ -101,9 +102,6 @@
       "artifactName": "${productName}-Setup-${version}-win-${arch}.${ext}"
     },
     "portable": {
-      "artifactName": "${productName}-Portable-${version}-win-${arch}.${ext}"
-    },
-    "zip": {
       "artifactName": "${productName}-Portable-${version}-win-${arch}.${ext}"
     },
     "linux": {
