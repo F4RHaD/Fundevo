@@ -53,6 +53,7 @@
   "build": {
     "appId": "ir.fundevo.desktop",
     "productName": "Fundevo",
+    "asar": false,
     "npmRebuild": false,
     "directories": {
       "output": "release"

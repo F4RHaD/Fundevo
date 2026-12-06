@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install
+      - run: npm install --legacy-peer-deps
       - run: npm test
       - run: npm run lint
       - run: npm run build:desktop
@@ -34,7 +34,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install
+      - run: npm install --legacy-peer-deps
       - name: Build Windows Portable
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -53,7 +53,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install
+      - run: npm install --legacy-peer-deps
       - name: Build Linux Portable
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
