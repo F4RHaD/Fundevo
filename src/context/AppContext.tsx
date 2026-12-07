@@ -32,12 +32,15 @@ interface AppContextValue {
   }) => Promise<void>;
   syncFxAdapters: () => Promise<string>;
   syncMarketAdapters: () => Promise<string>;
+  syncMarketUniverse: () => Promise<number>;
   saveCompanyModel: (
     id: string,
     payload: Partial<CompanyEntity> & { snapshotSummary?: string }
   ) => Promise<void>;
   addCalendarEvent: (ev: Omit<DividendCalendarEvent, 'id' | 'eventType' | 'isManual'>) => Promise<void>;
-  toggleWatchlist: (companyId: string) => Promise<void>;
+  toggleWatchlist: (target: string | { companyId?: string; insCode?: string }) => Promise<void>;
+  bulkWatchlistUpdate: (insCodes: string[], action: 'ADD' | 'REMOVE' | 'REPLACE') => Promise<void>;
+  openUniverseCompany: (insCode: string) => Promise<void>;
   savePortfolioHolding: (holding: Omit<PortfolioHolding, 'id'> & { id?: string }) => Promise<void>;
   deletePortfolioHolding: (id: string) => Promise<void>;
   saveScreenerFilter: (filter: Omit<SavedScreenerFilter, 'id' | 'createdAt'>) => Promise<void>;
@@ -155,6 +158,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return msg;
   }, [postAndSync, showToast]);
 
+  const syncMarketUniverse = useCallback(async () => {
+    const json = await postAndSync('/api/universe/sync', 'POST');
+    const count = Number(json.result?.syncedCount ?? json.data?.marketUniverse?.length ?? 0);
+    showToast(`فهرست ${count} نماد بورس و فرابورس به‌روزرسانی شد`);
+    return count;
+  }, [postAndSync, showToast]);
+
   const saveCompanyModel = useCallback(
     async (id: string, payload: Partial<CompanyEntity> & { snapshotSummary?: string }) => {
       await postAndSync(`/api/companies/${id}/model`, 'POST', payload, 'مدل مالی و ارزش‌گذاری شرکت ذخیره و نسخه جدید ثبت شد');
@@ -170,8 +180,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const toggleWatchlist = useCallback(
-    async (companyId: string) => {
-      await postAndSync('/api/watchlist/toggle', 'POST', { companyId }, 'فهرست پیگیری (Watchlist) به‌روزرسانی شد');
+    async (target: string | { companyId?: string; insCode?: string }) => {
+      const payload = typeof target === 'string' ? { companyId: target } : target;
+      await postAndSync('/api/watchlist/toggle', 'POST', payload, 'فهرست پیگیری (Watchlist) به‌روزرسانی شد');
+    },
+    [postAndSync]
+  );
+
+  const bulkWatchlistUpdate = useCallback(
+    async (insCodes: string[], action: 'ADD' | 'REMOVE' | 'REPLACE') => {
+      await postAndSync(
+        '/api/watchlist/bulk',
+        'POST',
+        { insCodes, action },
+        action === 'ADD'
+          ? 'نمادهای انتخاب‌شده به واچ‌لیست اضافه شدند'
+          : action === 'REMOVE'
+          ? 'نمادهای انتخاب‌شده از واچ‌لیست حذف شدند'
+          : 'واچ‌لیست به‌روزرسانی شد'
+      );
+    },
+    [postAndSync]
+  );
+
+  const openUniverseCompany = useCallback(
+    async (insCode: string) => {
+      const json = await postAndSync('/api/companies/open-universe', 'POST', { insCode });
+      if (json.companyId) {
+        setSelectedCompanyId(json.companyId);
+        setActiveSection('company');
+      }
     },
     [postAndSync]
   );
@@ -231,9 +269,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addManualFx,
         syncFxAdapters,
         syncMarketAdapters,
+        syncMarketUniverse,
         saveCompanyModel,
         addCalendarEvent,
         toggleWatchlist,
+        bulkWatchlistUpdate,
+        openUniverseCompany,
         savePortfolioHolding,
         deletePortfolioHolding,
         saveScreenerFilter,

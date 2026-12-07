@@ -1,9 +1,57 @@
-import React, { useEffect, useState } from 'react';
-import { CalendarPlus, Database, Download, RefreshCw, Save, Upload } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CalendarPlus,
+  CheckSquare,
+  Database,
+  Download,
+  ExternalLink,
+  Filter,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Square,
+  Star,
+  Upload,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatJalaliDateTime } from '../domain/jalali';
-import { toPersianDigits } from '../domain/currency';
-import type { UserSettings } from '../domain/types';
+import { formatMoney, formatNumber, formatPct, toPersianDigits, unitLabelFa } from '../domain/currency';
+import type { LiquidityUniverseFilterConfig, MarketUniverseStock, UserSettings } from '../domain/types';
+
+function normalizeFa(input: string): string {
+  return (input || '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/ة/g, 'ه')
+    .replace(/‌/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+const DEFAULT_UNIVERSE_FILTER: LiquidityUniverseFilterConfig = {
+  minDailyValueRial: 1_000_000_000,
+  minTradesCount: 50,
+  minDailyVolume: 0,
+  minTurnoverRatioPct: 0,
+  maxSpreadPct: 0,
+  excludeHalted: true,
+  excludeLockedSellQueue: false,
+  excludeLockedBuyQueue: false,
+  markets: ['BOURSE', 'FARABOURSE', 'BASE_FARABOURSE'],
+};
+
+const NO_LIMIT_UNIVERSE_FILTER: LiquidityUniverseFilterConfig = {
+  minDailyValueRial: 0,
+  minTradesCount: 0,
+  minDailyVolume: 0,
+  minTurnoverRatioPct: 0,
+  maxSpreadPct: 0,
+  excludeHalted: false,
+  excludeLockedSellQueue: false,
+  excludeLockedBuyQueue: false,
+  markets: ['BOURSE', 'FARABOURSE', 'BASE_FARABOURSE'],
+};
 
 export const SettingsPage: React.FC = () => {
   const {
@@ -12,25 +60,164 @@ export const SettingsPage: React.FC = () => {
     addHoliday,
     syncMarketAdapters,
     syncFxAdapters,
+    syncMarketUniverse,
+    toggleWatchlist,
+    bulkWatchlistUpdate,
+    openUniverseCompany,
     restoreBackup,
     showToast,
   } = useApp();
 
   const [draft, setDraft] = useState<UserSettings | null>(null);
+  const lastServerSettingsRef = React.useRef<string>('');
   const [holDate, setHolDate] = useState('');
   const [holTitle, setHolTitle] = useState('');
   const [holType, setHolType] = useState<'OFFICIAL_HOLIDAY' | 'SPECIAL_HALT'>('OFFICIAL_HOLIDAY');
   const [holError, setHolError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [syncingUniverse, setSyncingUniverse] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // 773-Stock Universe Table & Filter State
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sectorFilter, setSectorFilter] = useState('ALL');
+  const [onlyWatchlist, setOnlyWatchlist] = useState(false);
+  const [sortBy, setSortBy] = useState<'VALUE' | 'TRADES' | 'TURNOVER' | 'MCAP' | 'CHANGE'>('VALUE');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 50;
 
   useEffect(() => {
     if (data?.settings) {
-      setDraft(JSON.parse(JSON.stringify(data.settings)) as UserSettings);
+      const serialized = JSON.stringify(data.settings);
+      if (serialized !== lastServerSettingsRef.current) {
+        lastServerSettingsRef.current = serialized;
+        const cloned = JSON.parse(serialized) as UserSettings;
+        if (!cloned.universeFilter) {
+          cloned.universeFilter = { ...DEFAULT_UNIVERSE_FILTER };
+        }
+        setDraft(cloned);
+      }
     }
   }, [data?.settings]);
 
+  const universe = data?.marketUniverse ?? [];
+  const analyzedCompanies = data?.analyzedCompanies ?? [];
+  const watchlist = data?.watchlist ?? [];
+  const unit = data?.settings.currencyUnit ?? 'TOMAN';
+
+  // Map tsetmcInsCode -> companyId for Watchlist status checking
+  const insCodeToCompanyId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of analyzedCompanies) {
+      if (a.company.tsetmcInsCode) {
+        map.set(a.company.tsetmcInsCode, a.company.id);
+      }
+      if (a.company.id.startsWith('uni-')) {
+        map.set(a.company.id.slice(4), a.company.id);
+      }
+    }
+    return map;
+  }, [analyzedCompanies]);
+
+  const watchlistSet = useMemo(() => new Set(watchlist), [watchlist]);
+
+  const isUniverseInWatchlist = (stock: MarketUniverseStock) => {
+    const mappedId = insCodeToCompanyId.get(stock.insCode);
+    if (mappedId && watchlistSet.has(mappedId)) return true;
+    return watchlistSet.has(`uni-${stock.insCode}`);
+  };
+
+  const sectorOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of universe) {
+      counts.set(s.sectorNameFa, (counts.get(s.sectorNameFa) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, cnt]) => ({ name, cnt }));
+  }, [universe]);
+
+  const uf: LiquidityUniverseFilterConfig = draft?.universeFilter ?? DEFAULT_UNIVERSE_FILTER;
+
+  const filteredUniverse = useMemo(() => {
+    const q = normalizeFa(searchQuery);
+    const filtered = universe.filter((s) => {
+      if (!uf.markets.includes(s.market)) return false;
+      if (sectorFilter !== 'ALL' && s.sectorNameFa !== sectorFilter) return false;
+      if (onlyWatchlist && !isUniverseInWatchlist(s)) return false;
+      if (q) {
+        const hay = `${normalizeFa(s.symbol)} ${normalizeFa(s.nameFa)} ${normalizeFa(s.sectorNameFa)}`;
+        if (!hay.includes(q)) return false;
+      }
+      if (uf.minDailyValueRial > 0 && s.dailyValueRial < uf.minDailyValueRial) return false;
+      if (uf.minTradesCount > 0 && s.tradesCount < uf.minTradesCount) return false;
+      if (uf.minDailyVolume > 0 && s.dailyVolume < uf.minDailyVolume) return false;
+      if (uf.minTurnoverRatioPct > 0 && s.turnoverRatioPct < uf.minTurnoverRatioPct) return false;
+      if (uf.maxSpreadPct > 0 && s.bidAskSpreadPct !== null && s.bidAskSpreadPct > uf.maxSpreadPct) {
+        return false;
+      }
+      if (uf.excludeHalted && s.queueStatus === 'HALTED') return false;
+      if (uf.excludeLockedSellQueue && s.queueStatus === 'SELL_QUEUE') return false;
+      if (uf.excludeLockedBuyQueue && s.queueStatus === 'BUY_QUEUE') return false;
+      return true;
+    });
+
+    filtered.sort((a, b) => {
+      if (sortBy === 'TRADES') return b.tradesCount - a.tradesCount;
+      if (sortBy === 'TURNOVER') return b.turnoverRatioPct - a.turnoverRatioPct;
+      if (sortBy === 'MCAP') return b.marketCapRial - a.marketCapRial;
+      if (sortBy === 'CHANGE') return b.dailyChangePct - a.dailyChangePct;
+      return b.dailyValueRial - a.dailyValueRial;
+    });
+    return filtered;
+  }, [universe, uf, sectorFilter, onlyWatchlist, searchQuery, sortBy, insCodeToCompanyId, watchlistSet]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredUniverse.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = useMemo(
+    () => filteredUniverse.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredUniverse, safePage]
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [
+    searchQuery,
+    sectorFilter,
+    onlyWatchlist,
+    uf.minDailyValueRial,
+    uf.minTradesCount,
+    uf.minDailyVolume,
+    uf.minTurnoverRatioPct,
+    uf.maxSpreadPct,
+    uf.excludeHalted,
+    uf.excludeLockedSellQueue,
+    uf.excludeLockedBuyQueue,
+    uf.markets,
+  ]);
+
   if (!data || !draft) return null;
+
+  const updateFilterField = <K extends keyof LiquidityUniverseFilterConfig>(
+    key: K,
+    val: LiquidityUniverseFilterConfig[K]
+  ) => {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            universeFilter: { ...(prev.universeFilter ?? DEFAULT_UNIVERSE_FILTER), [key]: val },
+          }
+        : prev
+    );
+  };
+
+  const toggleMarketInFilter = (m: 'BOURSE' | 'FARABOURSE' | 'BASE_FARABOURSE') => {
+    const exists = uf.markets.includes(m);
+    const next = exists ? uf.markets.filter((x) => x !== m) : [...uf.markets, m];
+    updateFilterField('markets', next.length > 0 ? next : [m]);
+  };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,6 +226,50 @@ export const SettingsPage: React.FC = () => {
       await updateSettings(draft);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveFiltersOnly = async () => {
+    setSaving(true);
+    try {
+      await updateSettings(draft);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBulkAddFiltered = async () => {
+    if (filteredUniverse.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await bulkWatchlistUpdate(
+        filteredUniverse.map((s) => s.insCode),
+        'ADD'
+      );
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkRemoveFiltered = async () => {
+    if (filteredUniverse.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await bulkWatchlistUpdate(
+        filteredUniverse.map((s) => s.insCode),
+        'REMOVE'
+      );
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleSyncUniverse = async () => {
+    setSyncingUniverse(true);
+    try {
+      await syncMarketUniverse();
+    } finally {
+      setSyncingUniverse(false);
     }
   };
 
@@ -88,10 +319,10 @@ export const SettingsPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            مدیریت داده‌ها، آستانه‌های تحلیلی و تنظیمات سامانه
+            انتخاب سهام از کل بازار، تنظیم شاخص‌های نقدشوندگی و مدیریت سامانه
           </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            پیکربندی واحد پول، ساعات معاملاتی بورس تهران، آستانه‌های نقدشوندگی و ماتریس چهارگانه، گزارش آداپترها و پشتیبان‌گیری SQLite
+            دسترسی به کل {toPersianDigits(universe.length)} شرکت بورس و فرابورس، تنظیم عددی فیلترهای نقدشوندگی توسط کاربر و افزودن دلخواه نمادها به واچ‌لیست
           </p>
         </div>
 
@@ -103,7 +334,7 @@ export const SettingsPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            <span>همگام‌سازی کامل داده‌ها (ارز / طلا / مسکن / تیندکس / بورس)</span>
+            <span>همگام‌سازی کامل داده‌ها (ارز / طلا / مسکن / بورس)</span>
           </button>
 
           <a
@@ -122,6 +353,431 @@ export const SettingsPage: React.FC = () => {
           </label>
         </div>
       </div>
+
+      {/* SECTION 1: Full 773-Stock Market Universe & User-Defined Liquidity Filter -> Watchlist */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
+          <div>
+            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
+              <Filter className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+              <span>
+                فهرست کل نمادهای بورس و فرابورس ({toPersianDigits(universe.length)} نماد) — فیلتر نقدشوندگی و انتخاب واچ‌لیست
+              </span>
+            </h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              به جای حذف خودکار شرکت‌ها، اعداد نقدشوندگی دلخواه خود را تنظیم کنید، فهرست را بررسی کنید و هر تعداد سهم که می‌خواهید وارد واچ‌لیست نمایید تا در غربالگری و ارزش‌گذاری بررسی شوند.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSyncUniverse}
+              disabled={syncingUniverse}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700/30 bg-teal-50/70 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-60 dark:border-teal-500/40 dark:bg-teal-950/40 dark:text-teal-300"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingUniverse ? 'animate-spin' : ''}`} />
+              <span>به‌روزرسانی لحظه‌ای کل تابلو (TSETMC)</span>
+            </button>
+          </div>
+        </div>
+
+        {/* User-Editable Numeric Liquidity Filters */}
+        <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/40 space-y-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="flex flex-col justify-between">
+              <label htmlFor="uf-min-val" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                حداقل ارزش معاملات (میلیون تومان)
+              </label>
+              <input
+                id="uf-min-val"
+                type="number"
+                min="0"
+                step="10"
+                value={Math.round(uf.minDailyValueRial / 10_000_000)}
+                onChange={(e) =>
+                  updateFilterField('minDailyValueRial', Math.max(0, Number(e.target.value) || 0) * 10_000_000)
+                }
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            <div className="flex flex-col justify-between">
+              <label htmlFor="uf-min-trades" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                حداقل تعداد معاملات روز
+              </label>
+              <input
+                id="uf-min-trades"
+                type="number"
+                min="0"
+                step="10"
+                value={uf.minTradesCount}
+                onChange={(e) => updateFilterField('minTradesCount', Math.max(0, Number(e.target.value) || 0))}
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            <div className="flex flex-col justify-between">
+              <label htmlFor="uf-min-vol" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                حداقل حجم معاملات (هزار سهم)
+              </label>
+              <input
+                id="uf-min-vol"
+                type="number"
+                min="0"
+                step="100"
+                value={Math.round(uf.minDailyVolume / 1000)}
+                onChange={(e) =>
+                  updateFilterField('minDailyVolume', Math.max(0, Number(e.target.value) || 0) * 1000)
+                }
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            <div className="flex flex-col justify-between">
+              <label htmlFor="uf-min-turn" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                حداقل گردش سهام روزانه (٪)
+              </label>
+              <input
+                id="uf-min-turn"
+                type="number"
+                min="0"
+                step="0.01"
+                value={uf.minTurnoverRatioPct}
+                onChange={(e) => updateFilterField('minTurnoverRatioPct', Math.max(0, Number(e.target.value) || 0))}
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            <div className="flex flex-col justify-between">
+              <label htmlFor="uf-max-spread" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                حداکثر اسپرد ٪ (۰ = آزاد)
+              </label>
+              <input
+                id="uf-max-spread"
+                type="number"
+                min="0"
+                step="0.5"
+                value={uf.maxSpreadPct}
+                onChange={(e) => updateFilterField('maxSpreadPct', Math.max(0, Number(e.target.value) || 0))}
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+          </div>
+
+          {/* Markets, Queue Toggles & Presets */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 pt-3 text-xs dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">بازار:</span>
+                {(
+                  [
+                    ['BOURSE', 'بورس'],
+                    ['FARABOURSE', 'فرابورس'],
+                    ['BASE_FARABOURSE', 'پایه فرابورس'],
+                  ] as const
+                ).map(([mKey, mLabel]) => (
+                  <label key={mKey} className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={uf.markets.includes(mKey)}
+                      onChange={() => toggleMarketInFilter(mKey)}
+                      className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                    />
+                    <span className="text-slate-700 dark:text-slate-300">{mLabel}</span>
+                  </label>
+                ))}
+              </div>
+
+              <span className="text-slate-300 dark:text-slate-700">|</span>
+
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={uf.excludeHalted}
+                  onChange={(e) => updateFilterField('excludeHalted', e.target.checked)}
+                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                />
+                <span className="text-slate-700 dark:text-slate-300">حذف نمادهای متوقف</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={uf.excludeLockedSellQueue}
+                  onChange={(e) => updateFilterField('excludeLockedSellQueue', e.target.checked)}
+                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                />
+                <span className="text-slate-700 dark:text-slate-300">حذف صف فروش قفل</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={uf.excludeLockedBuyQueue}
+                  onChange={(e) => updateFilterField('excludeLockedBuyQueue', e.target.checked)}
+                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                />
+                <span className="text-slate-700 dark:text-slate-300">حذف صف خرید قفل</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDraft({ ...draft, universeFilter: { ...NO_LIMIT_UNIVERSE_FILTER } })}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>نمایش همه نمادها (بدون فیلتر)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraft({ ...draft, universeFilter: { ...DEFAULT_UNIVERSE_FILTER } })}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <span>فیلتر پایه نقدشوندگی</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveFiltersOnly}
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-teal-600 dark:hover:bg-teal-700"
+              >
+                <Save className="h-3 w-3" />
+                <span>ذخیره فیلترها</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Search, Sector Filter, Sort & Bulk Watchlist Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute right-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="جستجوی نماد، نام شرکت یا صنعت..."
+                className="w-60 rounded-lg border border-slate-200 bg-white pr-8 pl-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            <select
+              value={sectorFilter}
+              onChange={(e) => setSectorFilter(e.target.value)}
+              aria-label="فیلتر گروه صنعت"
+              className="max-w-[200px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+            >
+              <option value="ALL">همه صنایع ({toPersianDigits(universe.length)})</option>
+              {sectorOptions.map((sec) => (
+                <option key={sec.name} value={sec.name}>
+                  {sec.name} ({toPersianDigits(sec.cnt)})
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              aria-label="مرتب‌سازی فهرست بورس"
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+            >
+              <option value="VALUE">مرتب‌سازی: بیشترین ارزش معاملات</option>
+              <option value="TRADES">مرتب‌سازی: بیشترین تعداد معاملات</option>
+              <option value="TURNOVER">مرتب‌سازی: بیشترین گردش سهام ٪</option>
+              <option value="MCAP">مرتب‌سازی: بزرگ‌ترین ارزش بازار</option>
+              <option value="CHANGE">مرتب‌سازی: بازده روزانه</option>
+            </select>
+
+            <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyWatchlist}
+                onChange={(e) => setOnlyWatchlist(e.target.checked)}
+                className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
+              />
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                فقط واچ‌لیست من ({toPersianDigits(watchlist.length)})
+              </span>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              {toPersianDigits(filteredUniverse.length)} نماد مطابق فیلتر
+            </span>
+            <button
+              type="button"
+              onClick={handleBulkAddFiltered}
+              disabled={bulkBusy || filteredUniverse.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              <CheckSquare className="h-3.5 w-3.5" />
+              <span>افزودن {toPersianDigits(filteredUniverse.length)} نماد فیلترشده به واچ‌لیست</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkRemoveFiltered}
+              disabled={bulkBusy || filteredUniverse.length === 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-rose-400"
+            >
+              <Square className="h-3.5 w-3.5" />
+              <span>حذف از واچ‌لیست</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Universe Data Table */}
+        <div className="overflow-x-auto border-t border-slate-100 pt-2 dark:border-slate-800">
+          <table className="w-full text-right text-xs">
+            <thead>
+              <tr className="border-b border-slate-100 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <th className="py-2.5 font-medium">واچ‌لیست</th>
+                <th className="py-2.5 font-medium">نماد و نام شرکت</th>
+                <th className="py-2.5 font-medium">بازار / صنعت</th>
+                <th className="py-2.5 font-medium">قیمت ({unitLabelFa(unit)})</th>
+                <th className="py-2.5 font-medium">تغییر روز</th>
+                <th className="py-2.5 font-medium">ارزش معاملات روز</th>
+                <th className="py-2.5 font-medium">تعداد معامله</th>
+                <th className="py-2.5 font-medium">گردش٪</th>
+                <th className="py-2.5 font-medium">اسپرد٪</th>
+                <th className="py-2.5 font-medium">وضعیت تابلو</th>
+                <th className="py-2.5 font-medium">تحلیل</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {pageItems.length === 0 ? (
+                <tr>
+                  <td colSpan={11} className="py-8 text-center text-slate-500 dark:text-slate-400">
+                    هیچ نمادی با فیلترهای نقدشوندگی فعلی یافت نشد. روی «نمایش همه نمادها (بدون فیلتر)» کلیک کنید یا اعداد را کاهش دهید.
+                  </td>
+                </tr>
+              ) : (
+                pageItems.map((s) => {
+                  const inWatch = isUniverseInWatchlist(s);
+                  return (
+                    <tr key={s.insCode} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => toggleWatchlist({ insCode: s.insCode })}
+                          aria-label={`افزودن یا حذف ${s.symbol} در واچ‌لیست`}
+                          className={`inline-flex items-center gap-1 rounded p-1 ${
+                            inWatch ? 'text-amber-500' : 'text-slate-300 hover:text-slate-500 dark:text-slate-600'
+                          }`}
+                        >
+                          <Star className="h-4 w-4" fill={inWatch ? 'currentColor' : 'none'} />
+                        </button>
+                      </td>
+                      <td className="py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => openUniverseCompany(s.insCode)}
+                          className="font-bold text-teal-700 hover:underline dark:text-teal-400"
+                        >
+                          {s.symbol}
+                        </button>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[200px] truncate">
+                          {s.nameFa}
+                        </div>
+                      </td>
+                      <td className="py-2.5">
+                        <div className="text-slate-700 dark:text-slate-300">{s.marketLabelFa}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[160px] truncate">
+                          {s.sectorNameFa}
+                        </div>
+                      </td>
+                      <td className="py-2.5 font-mono-num font-semibold">
+                        {formatMoney(s.closePriceRial || s.lastPriceRial, unit, { includeUnit: false })}
+                      </td>
+                      <td
+                        className={`py-2.5 font-mono-num font-semibold ${
+                          s.dailyChangePct > 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : s.dailyChangePct < 0
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {formatPct(s.dailyChangePct, 2, true)}
+                      </td>
+                      <td className="py-2.5 font-mono-num">
+                        {s.dailyValueRial > 0 ? formatMoney(s.dailyValueRial, unit, { compact: true }) : '۰'}
+                      </td>
+                      <td className="py-2.5 font-mono-num">{formatNumber(s.tradesCount, 0)}</td>
+                      <td className="py-2.5 font-mono-num">{formatPct(s.turnoverRatioPct, 2)}</td>
+                      <td className="py-2.5 font-mono-num">
+                        {s.bidAskSpreadPct !== null ? formatPct(s.bidAskSpreadPct, 2) : '—'}
+                      </td>
+                      <td className="py-2.5">
+                        <span
+                          className={
+                            s.queueStatus === 'NONE'
+                              ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                              : s.queueStatus === 'BUY_QUEUE'
+                              ? 'text-teal-700 dark:text-teal-400 font-medium'
+                              : s.queueStatus === 'SELL_QUEUE'
+                              ? 'text-amber-700 dark:text-amber-400 font-medium'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }
+                        >
+                          {s.queueStatus === 'NONE'
+                            ? 'قابل معامله'
+                            : s.queueStatus === 'BUY_QUEUE'
+                            ? 'صف خرید'
+                            : s.queueStatus === 'SELL_QUEUE'
+                            ? 'صف فروش'
+                            : 'متوقف / بدون معامله'}
+                        </span>
+                      </td>
+                      <td className="py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => openUniverseCompany(s.insCode)}
+                          className="inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400 font-semibold"
+                        >
+                          <span>مدل و ارزش‌گذاری</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Pagination */}
+        {totalPages > 1 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
+            <span className="text-slate-500 dark:text-slate-400">
+              صفحه {toPersianDigits(safePage)} از {toPersianDigits(totalPages)} (نمایش {toPersianDigits(pageItems.length)} از {toPersianDigits(filteredUniverse.length)} نماد)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200"
+              >
+                صفحه قبل
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200"
+              >
+                صفحه بعد
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* Main Settings Form */}
       <form onSubmit={handleSaveSettings} className="space-y-6">
@@ -224,7 +880,7 @@ export const SettingsPage: React.FC = () => {
           {/* Market Schedule & Thresholds */}
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 space-y-4">
             <h3 className="border-b border-slate-100 pb-3 text-sm font-bold text-slate-900 dark:border-slate-800 dark:text-slate-100">
-              آستانه‌های غربالگری، ماتریس چهارگانه و ساعات معاملات
+              آستانه‌های ماتریس چهارگانه، نقدشوندگی تاریخی و ساعات معاملات
             </h3>
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">

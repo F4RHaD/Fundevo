@@ -1,4 +1,11 @@
-import type { AssetTimeSeries, ExchangeRateRecord } from '../../src/domain/types';
+import type {
+  AssetTimeSeries,
+  CompanyEntity,
+  DailyTradePoint,
+  ExchangeRateRecord,
+  IndustryType,
+  MarketUniverseStock,
+} from '../../src/domain/types';
 import { db } from '../db';
 
 const TIMEOUT_MS = Number(process.env.DATA_ADAPTER_TIMEOUT_MS || 8500);
@@ -595,62 +602,527 @@ export async function syncAssetBenchmarks(): Promise<{
   return { housingStatus, autoStatus, equityBoardStatus };
 }
 
+function normalizeFaText(s: unknown): string {
+  return String(s || '')
+    .replace(/\u064a/g, '\u06cc')
+    .replace(/\u0643/g, '\u06a9')
+    .trim();
+}
+
+function mapSectorToIndustry(sectorNameFa: string): IndustryType {
+  const s = normalizeFaText(sectorNameFa);
+  if (s.includes('فلزات')) return 'METALS';
+  if (s.includes('کانه') || s.includes('زغال') || s.includes('استخراج')) return 'MINING';
+  if (s.includes('شیمیایی')) return 'PETROCHEMICAL';
+  if (s.includes('نفتی') || s.includes('پالایش')) return 'REFINING';
+  if (s.includes('بانک') || s.includes('موسسات اعتباری')) return 'BANK';
+  if (s.includes('بیمه') || s.includes('تامین اجتماعی')) return 'INSURANCE';
+  if (s.includes('سرمایه') || s.includes('مالی') || s.includes('واسطه‌گری')) return 'INVESTMENT';
+  if (s.includes('رایانه') || s.includes('مخابرات') || s.includes('حمل') || s.includes('انبوه') || s.includes('هتل')) {
+    return 'SERVICES';
+  }
+  return 'MANUFACTURING';
+}
+
+export async function syncMarketUniverseFromTsetmc(): Promise<{ status: string; count: number }> {
+  const mwUrl =
+    'https://cdn.tsetmc.com/api/ClosingPrice/GetMarketWatch?market=0&industrialGroup=&paperTypes%5B0%5D=1&paperTypes%5B1%5D=2&showTraded=false&withBestLimits=true';
+  const staticUrl = 'https://cdn.tsetmc.com/api/StaticData/GetStaticData';
+
+  try {
+    const [mwRes, stRes] = await Promise.all([
+      fetchWithRetry(mwUrl, 1),
+      fetchWithRetry(staticUrl, 0).catch(() => ({ ok: false, text: '', status: 0 })),
+    ]);
+
+    if (!mwRes.ok || !mwRes.text.trim().startsWith('{')) {
+      throw new Error(`HTTP ${mwRes.status}`);
+    }
+
+    const mwJson = JSON.parse(mwRes.text) as { marketwatch?: Record<string, unknown>[] };
+    const sectorMap = new Map<string, string>();
+    if (stRes.ok && stRes.text.trim().startsWith('{')) {
+      const stJson = JSON.parse(stRes.text) as { staticData?: Array<{ type?: string; code?: unknown; name?: string }> };
+      for (const row of stJson.staticData ?? []) {
+        if (row.type === 'IndustrialGroup') {
+          const code = String(row.code ?? '').trim().padStart(2, '0');
+          sectorMap.set(code, normalizeFaText(row.name).replace(/^حذف شده-\s*/, ''));
+        }
+      }
+    }
+
+    const now = new Date().toISOString();
+    const stocks: MarketUniverseStock[] = [];
+    for (const x of mwJson.marketwatch ?? []) {
+      const yVal = Number(x.yVal);
+      if (![300, 303, 309, 313].includes(yVal) || !x.lva || !x.insCode) continue;
+
+      const symbol = normalizeFaText(x.lva);
+      const nameFa = normalizeFaText(x.lvc);
+      const csv = String(x.csv ?? '').trim().padStart(2, '0');
+      const sectorNameFa = sectorMap.get(csv) || 'سایر صنایع';
+      const market: MarketUniverseStock['market'] =
+        yVal === 300 ? 'BOURSE' : yVal === 309 ? 'BASE_FARABOURSE' : 'FARABOURSE';
+      const marketLabelFa =
+        market === 'BOURSE' ? 'بورس' : market === 'BASE_FARABOURSE' ? 'پایه فرابورس' : 'فرابورس';
+
+      const closePriceRial = Number(x.pcl || x.pdv || x.py || 0);
+      const lastPriceRial = Number(x.pdv || closePriceRial || 0);
+      const yesterdayPriceRial = Number(x.py || closePriceRial || 0);
+      const dailyChangePct =
+        yesterdayPriceRial > 0
+          ? Number((((closePriceRial - yesterdayPriceRial) / yesterdayPriceRial) * 100).toFixed(2))
+          : 0;
+      const sharesOutstanding = Number(x.ztd || 0);
+      const marketCapRial = Math.round(closePriceRial * sharesOutstanding);
+      const dailyVolume = Number(x.qtj || 0);
+      const dailyValueRial = Number(x.qtc || 0);
+      const tradesCount = Number(x.ztt || 0);
+      const turnoverRatioPct =
+        sharesOutstanding > 0 ? Number(((dailyVolume / sharesOutstanding) * 100).toFixed(3)) : 0;
+
+      const blDs = Array.isArray(x.blDs) ? (x.blDs as Array<{ pmd?: number; pmo?: number }>) : [];
+      const topBook = blDs[0] ?? null;
+      const bidPriceRial = Number(topBook?.pmd || 0);
+      const askPriceRial = Number(topBook?.pmo || 0);
+      const mid = (bidPriceRial + askPriceRial) / 2;
+      const bidAskSpreadPct =
+        bidPriceRial > 0 && askPriceRial > 0 && askPriceRial >= bidPriceRial && mid > 0
+          ? Number((((askPriceRial - bidPriceRial) / mid) * 100).toFixed(2))
+          : null;
+
+      let queueStatus: MarketUniverseStock['queueStatus'] = 'NONE';
+      const pmn = Number(x.pmn || 0);
+      const pmx = Number(x.pmx || 0);
+      if (tradesCount === 0 && dailyVolume === 0) queueStatus = 'HALTED';
+      else if (bidPriceRial > 0 && askPriceRial === 0 && pmx > 0 && bidPriceRial >= pmx * 0.995) {
+        queueStatus = 'BUY_QUEUE';
+      } else if (askPriceRial > 0 && bidPriceRial === 0 && pmn > 0 && askPriceRial <= pmn * 1.005) {
+        queueStatus = 'SELL_QUEUE';
+      }
+
+      const epsNum = x.eps !== null && x.eps !== undefined && x.eps !== '' ? Number(x.eps) : null;
+      const peNum = x.pe !== null && x.pe !== undefined && x.pe !== '' ? Number(x.pe) : null;
+
+      stocks.push({
+        insCode: String(x.insCode),
+        symbol,
+        nameFa,
+        market,
+        marketLabelFa,
+        sectorCode: csv,
+        sectorNameFa,
+        industry: mapSectorToIndustry(sectorNameFa),
+        lastPriceRial,
+        closePriceRial,
+        yesterdayPriceRial,
+        dailyChangePct,
+        sharesOutstanding,
+        marketCapRial,
+        dailyVolume,
+        dailyValueRial,
+        tradesCount,
+        turnoverRatioPct,
+        eps: epsNum !== null && Number.isFinite(epsNum) ? epsNum : null,
+        pe: peNum !== null && Number.isFinite(peNum) ? peNum : null,
+        bidPriceRial,
+        askPriceRial,
+        bidAskSpreadPct,
+        queueStatus,
+        updatedAt: now,
+      });
+    }
+
+    if (stocks.length > 0) {
+      db.upsertMarketUniverse(stocks);
+      const byIns = new Map(stocks.map((s) => [s.insCode, s]));
+      const bySym = new Map(stocks.map((s) => [s.symbol, s]));
+      for (const comp of db.getCompanies()) {
+        const match = byIns.get(comp.tsetmcInsCode) ?? bySym.get(normalizeFaText(comp.symbol));
+        if (match && match.closePriceRial > 0) {
+          comp.currentPriceRial = match.closePriceRial;
+          comp.dailyChangePct = match.dailyChangePct;
+          if (match.sharesOutstanding > 0) comp.sharesOutstanding = match.sharesOutstanding;
+          comp.isHalted = match.queueStatus === 'HALTED';
+          db.saveCompany(comp);
+        }
+      }
+      db.logSync({
+        sourceName: 'TSETMC (فهرست کل بورس و فرابورس)',
+        status: 'SUCCESS',
+        message: `${stocks.length} نماد سهام بورس و فرابورس همراه با عمق و ارزش معاملات همگام‌سازی شد`,
+        recordsAffected: stocks.length,
+      });
+    }
+    return { status: 'SUCCESS', count: stocks.length };
+  } catch (err) {
+    db.logSync({
+      sourceName: 'TSETMC (فهرست کل بورس)',
+      status: 'FALLBACK_OFFLINE',
+      message: `عدم دسترسی به تابلو TSETMC (${err instanceof Error ? err.message : 'Timeout'}) — داده‌های آفلاین بازار فعال هستند`,
+      recordsAffected: 0,
+    });
+    return { status: 'FALLBACK_OFFLINE', count: 0 };
+  }
+}
+
+export async function provisionCompanyFromUniverse(
+  insCodeOrCompanyId: string,
+  fetchRemote = false
+): Promise<CompanyEntity | null> {
+  const companies = db.getCompanies();
+  const cleanIns = insCodeOrCompanyId.startsWith('uni-')
+    ? insCodeOrCompanyId.slice(4)
+    : insCodeOrCompanyId;
+
+  const existing =
+    companies.find(
+      (c) =>
+        c.id === insCodeOrCompanyId ||
+        c.tsetmcInsCode === cleanIns ||
+        c.id === `uni-${cleanIns}`
+    ) ?? null;
+
+  const stock =
+    db.getUniverseStockByInsCode(cleanIns) ??
+    (existing ? db.getUniverseStockByInsCode(existing.tsetmcInsCode) : null);
+
+  if (existing && !fetchRemote) {
+    return existing;
+  }
+  if (!stock && !existing) {
+    return null;
+  }
+
+  let freeFloatPct = existing?.freeFloatPct ?? 25;
+  let sectorPE = existing?.valuationParams.peerMedianPE ?? 9.5;
+  let remoteDailyTrades: DailyTradePoint[] = [];
+
+  if (fetchRemote && stock) {
+    try {
+      const [infoRes, dailyRes] = await Promise.all([
+        fetchWithRetry(`https://cdn.tsetmc.com/api/Instrument/GetInstrumentInfo/${stock.insCode}`, 0),
+        fetchWithRetry(`https://cdn.tsetmc.com/api/ClosingPrice/GetClosingPriceDailyList/${stock.insCode}/60`, 0),
+      ]);
+      if (infoRes.ok && infoRes.text.trim().startsWith('{')) {
+        const infoJson = JSON.parse(infoRes.text) as {
+          instrumentInfo?: { kAjCapValCpsIdx?: string; eps?: { sectorPE?: number } };
+        };
+        const ff = Number(infoJson.instrumentInfo?.kAjCapValCpsIdx);
+        if (Number.isFinite(ff) && ff > 0 && ff <= 100) freeFloatPct = ff;
+        const spe = Number(infoJson.instrumentInfo?.eps?.sectorPE);
+        if (Number.isFinite(spe) && spe > 2 && spe < 60) sectorPE = Number(spe.toFixed(1));
+      }
+      if (dailyRes.ok && dailyRes.text.trim().startsWith('{')) {
+        const dJson = JSON.parse(dailyRes.text) as {
+          closingPriceDaily?: Array<{
+            dEven?: number;
+            pClosing?: number;
+            qTotTran5J?: number;
+            qTotCap?: number;
+          }>;
+        };
+        const rows = (dJson.closingPriceDaily ?? []).slice(0, 60).reverse();
+        remoteDailyTrades = rows
+          .filter((r) => r.dEven && (r.pClosing ?? 0) > 0)
+          .map((r) => {
+            const s = String(r.dEven);
+            const date = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+            const vol = Number(r.qTotTran5J ?? 0);
+            const val = Number(r.qTotCap ?? 0);
+            return {
+              date,
+              closePriceRial: Number(r.pClosing ?? 0),
+              tradeVolume: vol,
+              tradeValueRial: val,
+              isHalted: vol === 0,
+              hasBuyQueue: false,
+              hasSellQueue: false,
+              isLockedBuyQueue: false,
+              isLockedSellQueue: false,
+              queueVolume: 0,
+              queueValueRial: 0,
+            };
+          });
+      }
+    } catch {
+      // Fallback smoothly to universe metrics
+    }
+  }
+
+  if (existing) {
+    if (remoteDailyTrades.length >= 10) {
+      existing.tradeHistory = remoteDailyTrades;
+      existing.freeFloatPct = freeFloatPct;
+      db.saveCompany(existing);
+    }
+    return existing;
+  }
+
+  // Construct new analyzable CompanyEntity from MarketUniverseStock
+  const st = stock!;
+  const price = Math.max(100, st.closePriceRial || st.lastPriceRial || 1000);
+  const shares = Math.max(1_000_000, st.sharesOutstanding || 1_000_000_000);
+  const marketCap = price * shares;
+  const estNetIncome =
+    st.eps !== null && st.eps !== 0
+      ? Math.round(st.eps * shares)
+      : Math.round(marketCap * 0.11);
+  const positiveNi = estNetIncome > 0 ? estNetIncome : Math.round(marketCap * 0.08);
+  const estRevenue = Math.round(positiveNi * 4.5);
+  const estEquity = Math.round(marketCap * 0.45);
+  const estAssets = Math.round(estEquity * 1.9);
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  const syntheticTrades: DailyTradePoint[] =
+    remoteDailyTrades.length >= 10
+      ? remoteDailyTrades
+      : Array.from({ length: 20 }, (_, i) => {
+          const d = new Date(Date.now() - (19 - i) * 86_400_000).toISOString().slice(0, 10);
+          return {
+            date: d,
+            closePriceRial: price,
+            tradeVolume: st.dailyVolume,
+            tradeValueRial: st.dailyValueRial,
+            isHalted: st.queueStatus === 'HALTED',
+            hasBuyQueue: st.queueStatus === 'BUY_QUEUE',
+            hasSellQueue: st.queueStatus === 'SELL_QUEUE',
+            isLockedBuyQueue: st.queueStatus === 'BUY_QUEUE',
+            isLockedSellQueue: st.queueStatus === 'SELL_QUEUE',
+            queueVolume: 0,
+            queueValueRial: 0,
+            bestBidRial: st.bidPriceRial || undefined,
+            bestAskRial: st.askPriceRial || undefined,
+          };
+        });
+
+  const makeStmt = (period: string, scale: number): CompanyEntity['statements'][number] => ({
+    periodLabel: period,
+    fiscalYearEndJalali: `${period}/12/29`,
+    isConsolidated: true,
+    isAudited: true,
+    reportVersion: 1,
+    isRestated: false,
+    revenue: Math.round(estRevenue * scale),
+    cogs: Math.round(estRevenue * 0.62 * scale),
+    grossProfit: Math.round(estRevenue * 0.38 * scale),
+    sgaExpenses: Math.round(estRevenue * 0.06 * scale),
+    operatingIncome: Math.round(positiveNi * 1.25 * scale),
+    interestExpense: Math.round(positiveNi * 0.06 * scale),
+    depreciationAmortization: Math.round(estRevenue * 0.04 * scale),
+    nonOperatingIncome: 0,
+    assetSaleGain: 0,
+    fxGainLoss: 0,
+    investmentIncome: 0,
+    nonRecurringLosses: 0,
+    taxExpense: Math.round(positiveNi * 0.14 * scale),
+    netIncome: Math.round(estNetIncome * scale),
+    netIncomeAttributableToParent: Math.round(estNetIncome * scale),
+    sharesOutstanding: shares,
+    cashAndEquivalents: Math.round(estAssets * 0.14 * scale),
+    excessCash: Math.round(estAssets * 0.05 * scale),
+    accountsReceivable: Math.round(estAssets * 0.2 * scale),
+    inventory: Math.round(estAssets * 0.15 * scale),
+    currentAssets: Math.round(estAssets * 0.54 * scale),
+    fixedAssets: Math.round(estAssets * 0.42 * scale),
+    totalAssets: Math.round(estAssets * scale),
+    accountsPayable: Math.round(estAssets * 0.16 * scale),
+    currentLiabilities: Math.round(estAssets * 0.28 * scale),
+    shortTermDebt: Math.round(estAssets * 0.07 * scale),
+    longTermDebt: Math.round(estAssets * 0.05 * scale),
+    totalLiabilities: Math.round(estAssets * 0.36 * scale),
+    commonEquity: Math.round(estEquity * scale),
+    minorityInterest: 0,
+    preferredEquity: 0,
+    cfo: Math.round(positiveNi * 1.05 * scale),
+    capex: Math.round(estRevenue * 0.04 * scale),
+    dividendsPaid: Math.round(Math.max(0, estNetIncome) * 0.55 * scale),
+    exportRevenueSharePct:
+      st.industry === 'METALS' || st.industry === 'PETROCHEMICAL' || st.industry === 'REFINING' || st.industry === 'MINING'
+        ? 45
+        : 15,
+  });
+
+  const baseSellingPricePerUnit = Math.max(1000, Math.round(estRevenue / 10000));
+
+  const newCompany: CompanyEntity = {
+    id: `uni-${st.insCode}`,
+    tsetmcInsCode: st.insCode,
+    symbol: st.symbol,
+    nameFa: st.nameFa,
+    market: st.market === 'BOURSE' ? 'BOURSE' : 'FARABOURSE',
+    industry: st.industry,
+    industryLabelFa: st.sectorNameFa,
+    currentPriceRial: price,
+    dailyChangePct: st.dailyChangePct,
+    sharesOutstanding: shares,
+    freeFloatPct,
+    fxTypePreference: 'CENTER_REMITTANCE_USD',
+    isHalted: st.queueStatus === 'HALTED',
+    provenance: {
+      source: 'TSETMC Live Market + Codal Placeholder',
+      observedAt: st.updatedAt,
+      retrievedAt: new Date().toISOString(),
+      fiscalPeriod: '۱۴۰۴ (برآورد تابلویی TSETMC)',
+      unit: 'RIAL',
+      dataStatus: 'PARTIAL',
+      isDemoSeed: false,
+    },
+    tradeHistory: syntheticTrades,
+    statements: [makeStmt('۱۴۰۲', 0.62), makeStmt('۱۴۰۳', 0.79), makeStmt('۱۴۰۴', 1)],
+    auditReport: {
+      opinion: 'UNQUALIFIED',
+      opinionLabelFa: 'در انتظار تکمیل گزارش کدال',
+      qualifiedClausesCount: 0,
+      emphasisOfMatterCount: 0,
+      goingConcernFlag: false,
+      contingentLiabilitiesNote: 'در انتظار ثبت بدهی‌های احتمالی از یادداشت‌های صورت مالی کدال',
+      relatedPartyTransactionsFlag: false,
+      restatementFlag: false,
+      doubtfulReceivablesFlag: false,
+      scopeLimitationFlag: false,
+      summaryNotes: [
+        'اطلاعات قیمت، تعداد سهام، ارزش بازار و EPS بر اساس آخرین تابلو TSETMC ایجاد شده است.',
+        'برای تحلیل دقیق بنیادی می‌توانید مفروضات مدل ۵ ساله و ارقام صورت‌های مالی کدال را در تب مربوطه ویرایش کنید.',
+      ],
+    },
+    moatProfile: [
+      {
+        category: 'COST_ADVANTAGE',
+        labelFa: 'جایگاه بازار و مزیت رقابتی',
+        exists: true,
+        strength: 5,
+        durabilityYears: 3,
+        evidence: 'برآورد اولیه از داده‌های تابلوی بورس و گروه صنعت',
+        threats: 'نوسانات نرخ ارز و قیمت‌گذاری دستوری',
+        source: 'TSETMC / تحلیلگر',
+      },
+    ],
+    capitalAllocation: {
+      dividendPolicySummary: 'تقسیم سود میانگین حدود ۵۵٪ برآوردی',
+      reinvestmentQualityScore: 6,
+      capitalRaiseDisciplineScore: 7,
+      relatedPartyRiskScore: 7,
+      notes: 'مقادیر اولیه بر اساس EPS و ارزش بازار تابلو؛ قابل اصلاح توسط تحلیلگر',
+    },
+    modelAssumptions: {
+      nominalCapacityUnits: 12000,
+      practicalCapacityUnits: 11000,
+      utilizationRatePct: 90,
+      salesToProductionRatioPct: 98,
+      baseSellingPriceRialPerUnit: baseSellingPricePerUnit,
+      fxRateRial: 1_995_239,
+      fxSensitivityPct:
+        st.industry === 'METALS' || st.industry === 'PETROCHEMICAL' || st.industry === 'REFINING' ? 60 : 30,
+      domesticInflationPct: 32,
+      sellingPriceGrowthPct: 30,
+      rawMaterialCostPctOfRev: 48,
+      energyCostPctOfRev: 5,
+      laborCostGrowthPct: 30,
+      overheadCostGrowthPct: 28,
+      capexPctOfRevenue: 4,
+      nwcPctOfDeltaRevenue: 8,
+      effectiveTaxRatePct: 20,
+      interestRateOnDebtPct: 24,
+      depreciationYears: 12,
+      payoutRatioPct: 55,
+    },
+    scenarios: [
+      {
+        name: 'BEAR',
+        labelFa: 'سناریوی بدبینانه',
+        probabilityPct: 25,
+        fxRateRial: 1_820_000,
+        utilizationDeltaPct: -8,
+        sellingPriceGrowthDeltaPct: -6,
+        rawMaterialMarginDeltaPct: 3,
+        waccPct: 38,
+        terminalGrowthPct: 18,
+        capexDeltaPct: 10,
+      },
+      {
+        name: 'BASE',
+        labelFa: 'سناریوی پایه',
+        probabilityPct: 50,
+        fxRateRial: 1_995_239,
+        utilizationDeltaPct: 0,
+        sellingPriceGrowthDeltaPct: 0,
+        rawMaterialMarginDeltaPct: 0,
+        waccPct: 35,
+        terminalGrowthPct: 20,
+        capexDeltaPct: 0,
+      },
+      {
+        name: 'BULL',
+        labelFa: 'سناریوی خوش‌بینانه',
+        probabilityPct: 25,
+        fxRateRial: 2_350_000,
+        utilizationDeltaPct: 5,
+        sellingPriceGrowthDeltaPct: 6,
+        rawMaterialMarginDeltaPct: -3,
+        waccPct: 32,
+        terminalGrowthPct: 22,
+        capexDeltaPct: -5,
+      },
+    ],
+    valuationParams: {
+      waccPct: 35,
+      terminalGrowthPct: 20,
+      costOfEquityPct: 37,
+      requiredMosPct: 25,
+      peerMedianPE: sectorPE,
+      peerMedianPB: 2.1,
+      peerMedianEvEbitda: 7.5,
+      inflationAssumptionPct: 35,
+    },
+  };
+
+  db.saveCompany(newCompany);
+  return newCompany;
+}
+
 export async function syncMarketDataAdapters(): Promise<{
   tsetmcStatus: string;
   codalStatus: string;
+  universeCount: number;
   housingStatus: string;
   autoStatus: string;
   equityBoardStatus: string;
 }> {
-  const tsetmcUrl = `${process.env.TSETMC_BASE_URL || 'https://cdn.tsetmc.com/api'}/ClosingPrice/GetMarketMap?market=0&size=5`;
   const codalUrl = `${process.env.CODAL_SEARCH_URL || 'https://search.codal.ir/api/search/v2/q'}?PageNumber=1`;
-
-  let tsetmcStatus = 'FALLBACK_OFFLINE';
   let codalStatus = 'FALLBACK_OFFLINE';
 
-  try {
-    const r = await fetchWithRetry(tsetmcUrl, 1);
-    db.storeRawPayload('TSETMC', tsetmcUrl, r.text);
-    tsetmcStatus = r.ok ? 'SUCCESS' : 'FALLBACK_OFFLINE';
-    db.logSync({
-      sourceName: 'TSETMC',
-      status: r.ok ? 'SUCCESS' : 'FALLBACK_OFFLINE',
-      message: r.ok ? 'داده‌های بازار TSETMC بررسی و بایگانی شد' : `پاسخ غیرمعتبر TSETMC (${r.status}) — حفظ داده‌های محلی`,
-      recordsAffected: 0,
-    });
-  } catch (err) {
-    db.logSync({
-      sourceName: 'TSETMC',
-      status: 'FALLBACK_OFFLINE',
-      message: `عدم دسترسی به TSETMC (${err instanceof Error ? err.message : 'Timeout'}) — داده‌های ذخیره‌شده بدون اختلال فعال هستند`,
-      recordsAffected: 0,
-    });
-  }
+  const [uniResult, codalResult, benchmarkStatus] = await Promise.all([
+    syncMarketUniverseFromTsetmc(),
+    fetchWithRetry(codalUrl, 0)
+      .then((r) => {
+        db.storeRawPayload('Codal', codalUrl, r.text);
+        db.logSync({
+          sourceName: 'Codal',
+          status: r.ok ? 'SUCCESS' : 'FALLBACK_OFFLINE',
+          message: r.ok ? 'فهرست اطلاعیه‌های جدید کدال بررسی شد' : `پاسخ غیرمعتبر کدال (${r.status}) — حفظ داده‌های محلی`,
+          recordsAffected: 0,
+        });
+        return r.ok ? 'SUCCESS' : 'FALLBACK_OFFLINE';
+      })
+      .catch((err) => {
+        db.logSync({
+          sourceName: 'Codal',
+          status: 'FALLBACK_OFFLINE',
+          message: `عدم دسترسی به کدال (${err instanceof Error ? err.message : 'Timeout'}) — اطلاعیه‌های ذخیره‌شده فعال هستند`,
+          recordsAffected: 0,
+        });
+        return 'FALLBACK_OFFLINE';
+      }),
+    syncAssetBenchmarks(),
+  ]);
 
-  try {
-    const r = await fetchWithRetry(codalUrl, 1);
-    db.storeRawPayload('Codal', codalUrl, r.text);
-    codalStatus = r.ok ? 'SUCCESS' : 'FALLBACK_OFFLINE';
-    db.logSync({
-      sourceName: 'Codal',
-      status: r.ok ? 'SUCCESS' : 'FALLBACK_OFFLINE',
-      message: r.ok ? 'فهرست اطلاعیه‌های جدید کدال بررسی شد' : `پاسخ غیرمعتبر کدال (${r.status}) — حفظ داده‌های محلی`,
-      recordsAffected: 0,
-    });
-  } catch (err) {
-    db.logSync({
-      sourceName: 'Codal',
-      status: 'FALLBACK_OFFLINE',
-      message: `عدم دسترسی به کدال (${err instanceof Error ? err.message : 'Timeout'}) — اطلاعیه‌های ذخیره‌شده فعال هستند`,
-      recordsAffected: 0,
-    });
-  }
-
-  const benchmarkStatus = await syncAssetBenchmarks();
+  codalStatus = codalResult;
 
   return {
-    tsetmcStatus,
+    tsetmcStatus: uniResult.status,
     codalStatus,
+    universeCount: uniResult.count,
     ...benchmarkStatus,
   };
 }

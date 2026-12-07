@@ -571,6 +571,46 @@ export interface PortfolioHolding {
   notes: string;
 }
 
+export interface MarketUniverseStock {
+  insCode: string;
+  symbol: string;
+  nameFa: string;
+  market: 'BOURSE' | 'FARABOURSE' | 'BASE_FARABOURSE';
+  marketLabelFa: string;
+  sectorCode: string;
+  sectorNameFa: string;
+  industry: IndustryType;
+  lastPriceRial: number;
+  closePriceRial: number;
+  yesterdayPriceRial: number;
+  dailyChangePct: number;
+  sharesOutstanding: number;
+  marketCapRial: number;
+  dailyVolume: number;
+  dailyValueRial: number;
+  tradesCount: number;
+  turnoverRatioPct: number;
+  eps: number | null;
+  pe: number | null;
+  bidPriceRial: number;
+  askPriceRial: number;
+  bidAskSpreadPct: number | null;
+  queueStatus: 'NONE' | 'BUY_QUEUE' | 'SELL_QUEUE' | 'HALTED';
+  updatedAt: string;
+}
+
+export interface LiquidityUniverseFilterConfig {
+  minDailyValueRial: number;
+  minTradesCount: number;
+  minDailyVolume: number;
+  minTurnoverRatioPct: number;
+  maxSpreadPct: number;
+  excludeHalted: boolean;
+  excludeLockedSellQueue: boolean;
+  excludeLockedBuyQueue: boolean;
+  markets: ('BOURSE' | 'FARABOURSE' | 'BASE_FARABOURSE')[];
+}
+
 export interface UserSettings {
   currencyUnit: CurrencyUnit;
   theme: 'light' | 'dark';
@@ -586,4 +626,5 @@ export interface UserSettings {
     undervaluedMosMinPct: number;
     overvaluedMosMaxPct: number;
   };
+  universeFilter?: LiquidityUniverseFilterConfig;
 }

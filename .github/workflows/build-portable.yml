@@ -41,10 +41,10 @@ jobs:
               const h = await fetch("http://127.0.0.1:" + port + "/api/health").then(r => r.json());
               const b = await fetch("http://127.0.0.1:" + port + "/api/bootstrap").then(r => r.json());
               const html = await fetch("http://127.0.0.1:" + port + "/").then(r => r.text());
-              if (!h.ok || !Array.isArray(b.analyzedCompanies) || !html.includes("Fundevo")) {
+              if (!h.ok || !Array.isArray(b.analyzedCompanies) || !Array.isArray(b.marketUniverse) || b.marketUniverse.length < 700 || !html.includes("Fundevo")) {
                 throw new Error("Standalone server verification failed");
               }
-              console.log("Verified standalone CJS server on port", port, "companies:", b.analyzedCompanies.length);
+              console.log("Verified standalone CJS server on port", port, "models:", b.analyzedCompanies.length, "universe:", b.marketUniverse.length);
               server.close();
             })();
           '
@@ -142,15 +142,15 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'portable-latest' }}
           name: Fundevo Desktop (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest' }})
           body: |
-            نسخه دسکتاپ **Fundevo** (همراه با آیکن اختصاصی، فونت داخلی وزیرمتن، اعداد فارسی و پایگاه‌داده محلی SQLite):
+            نسخه دسکتاپ **Fundevo** (همراه با آیکن مدرن اختصاصی، صفحه شروع سریع، ۷۷۳ نماد کل بورس و فرابورس، فونت وزیرمتن، اعداد فارسی و SQLite محلی):
 
             ### ویندوز (Windows x64)
-            - **نسخه نصبی (Setup Installer)**: فایل `Fundevo-Setup-1.0.0-win-x64.exe` (دارای ویزارد نصب، میانبر دسکتاپ و منوی استارت)
-            - **نسخه پرتابل پوشه‌ای (توصیه‌شده برای پرتابل)**: فایل `Fundevo-Portable-1.0.0-win-x64.zip` را اکسترکت کنید و مستقیماً `Fundevo.exe` را بدون نصب اجرا کنید (داده‌ها کنار برنامه در `fundevo-data` ذخیره می‌شوند).
-            - **نسخه پرتابل تک‌فایل**: فایل `Fundevo-Portable-1.0.0-win-x64.exe`
+            - **نسخه نصبی سریع (توصیه‌شده)**: `Fundevo-Setup-1.0.0-win-x64.exe` (اجرای آنی بدون تاخیر اکسترکت)
+            - **نسخه پرتابل پوشه‌ای سریع (توصیه‌شده برای پرتابل)**: `Fundevo-Portable-1.0.0-win-x64.zip` — پس از اکسترکت یک‌بار برای همیشه، `Fundevo.exe` بلافاصله و در کمتر از ۱ ثانیه باز می‌شود.
+            - **نسخه پرتابل تک‌فایل**: `Fundevo-Portable-1.0.0-win-x64.exe` (توجه: نسخه تک‌فایل در هر بار اجرا ابتدا فایل‌ها را در پوشه Temp باز می‌کند و ممکن است چند ثانیه مکث اولیه داشته باشد).
 
             ### لینوکس (Linux x86_64)
-            - **نسخه پرتابل AppImage**: فایل `Fundevo-Portable-1.0.0-linux-x86_64.AppImage`
+            - **نسخه پرتابل AppImage**: `Fundevo-Portable-1.0.0-linux-x86_64.AppImage`
           files: |
             artifacts/Fundevo-Windows-Builds/*
             artifacts/Fundevo-Linux-Builds/*

@@ -806,7 +806,7 @@ export const SEED_COMPANIES: CompanyEntity[] = [
   },
   {
     id: 'shapna',
-    tsetmcInsCode: '778253364357513',
+    tsetmcInsCode: '7745894403636165',
     symbol: 'شپنا',
     nameFa: 'پالایش نفت اصفهان',
     market: 'BOURSE',
@@ -1021,7 +1021,7 @@ export const SEED_COMPANIES: CompanyEntity[] = [
   },
   {
     id: 'webmelat',
-    tsetmcInsCode: '778253364357599',
+    tsetmcInsCode: '778253364357513',
     symbol: 'وبملت',
     nameFa: 'بانک ملت',
     market: 'BOURSE',
@@ -1255,7 +1255,7 @@ export const SEED_COMPANIES: CompanyEntity[] = [
   },
   {
     id: 'parsan',
-    tsetmcInsCode: '22182072909032292',
+    tsetmcInsCode: '23441366113375722',
     symbol: 'پارسان',
     nameFa: 'نفت و گاز پارسیان',
     market: 'BOURSE',
@@ -1485,7 +1485,7 @@ export const SEED_COMPANIES: CompanyEntity[] = [
   },
   {
     id: 'asia',
-    tsetmcInsCode: '56871290432112000',
+    tsetmcInsCode: '51106317433079213',
     symbol: 'آسیا',
     nameFa: 'بیمه آسیا',
     market: 'BOURSE',
@@ -1715,7 +1715,7 @@ export const SEED_COMPANIES: CompanyEntity[] = [
   },
   {
     id: 'kchad',
-    tsetmcInsCode: '18063426077288228',
+    tsetmcInsCode: '18027801615184692',
     symbol: 'کچاد',
     nameFa: 'معدنی و صنعتی چادرملو',
     market: 'BOURSE',
@@ -2145,7 +2145,7 @@ export const SEED_COMPANIES: CompanyEntity[] = [
   },
   {
     id: 'ghapino',
-    tsetmcInsCode: '67213301843211092',
+    tsetmcInsCode: '18401147983387689',
     symbol: 'غپینو',
     nameFa: 'صنعتی پارس مینو',
     market: 'FARABOURSE',
@@ -2366,7 +2366,7 @@ export const SEED_COMPANIES: CompanyEntity[] = [
   },
   {
     id: 'shiran',
-    tsetmcInsCode: '11223344556677889',
+    tsetmcInsCode: '35796086458096255',
     symbol: 'شیران',
     nameFa: 'صنایع شیمیایی ایران',
     market: 'BOURSE',
@@ -2581,7 +2581,7 @@ export const SEED_COMPANIES: CompanyEntity[] = [
   },
   {
     id: 'ktabas',
-    tsetmcInsCode: '33219876543210011',
+    tsetmcInsCode: '8977369674477111',
     symbol: 'کطبس',
     nameFa: 'زغال‌سنگ نگین طبس (نمونه متوقف/صف‌قفل)',
     market: 'FARABOURSE',

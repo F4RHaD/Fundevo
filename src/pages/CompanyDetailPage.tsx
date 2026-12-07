@@ -27,6 +27,7 @@ export const CompanyDetailPage: React.FC = () => {
     toggleWatchlist,
     saveCompanyModel,
     setAuditFormulaKey,
+    setActiveSection,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<DetailTab>('VALUATION');
@@ -235,6 +236,7 @@ export const CompanyDetailPage: React.FC = () => {
           >
             {data.analyzedCompanies.map((a) => (
               <option key={a.company.id} value={a.company.id}>
+                {data.watchlist.includes(a.company.id) ? '★ ' : ''}
                 {a.company.symbol} — {a.company.nameFa} ({a.company.industryLabelFa})
               </option>
             ))}
@@ -245,6 +247,13 @@ export const CompanyDetailPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">
+          <button
+            type="button"
+            onClick={() => setActiveSection('settings')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700/30 bg-teal-50/70 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 dark:border-teal-500/40 dark:bg-teal-950/40 dark:text-teal-300"
+          >
+            <span>انتخاب از کل نمادهای بورس</span>
+          </button>
           <button
             type="button"
             onClick={() => toggleWatchlist(company.id)}

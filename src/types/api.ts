@@ -5,6 +5,7 @@ import type {
   ExchangeRateRecord,
   MarketHoliday,
   MarketStatusResult,
+  MarketUniverseStock,
   PortfolioHolding,
   UserSettings,
 } from '../domain/types';
@@ -100,6 +101,7 @@ export interface BootstrapPayload {
   };
   fxAlerts: string[];
   analyzedCompanies: AnalyzedCompany[];
+  marketUniverse: MarketUniverseStock[];
   assetSeries: AssetTimeSeries[];
   dividendEvents: DividendCalendarEvent[];
   watchlist: string[];

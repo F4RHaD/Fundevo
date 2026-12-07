@@ -8,7 +8,9 @@ import type {
   CompanyEntity,
   DividendCalendarEvent,
   ExchangeRateRecord,
+  LiquidityUniverseFilterConfig,
   MarketHoliday,
+  MarketUniverseStock,
   PortfolioHolding,
   UserSettings,
 } from '../src/domain/types';
@@ -21,8 +23,21 @@ import {
   SEED_MARKET_HISTORY,
   SEED_PORTFOLIO,
 } from './seedData';
+import universeSeedJson from './universeSeed.json';
 
 const DEFAULT_DB_PATH = process.env.FUNDEVO_DB_PATH || path.resolve(process.cwd(), 'data', 'fundevo.db');
+
+export const DEFAULT_UNIVERSE_FILTER: LiquidityUniverseFilterConfig = {
+  minDailyValueRial: 1_000_000_000, // ۱۰۰ میلیون تومان
+  minTradesCount: 20,
+  minDailyVolume: 0,
+  minTurnoverRatioPct: 0,
+  maxSpreadPct: 0,
+  excludeHalted: true,
+  excludeLockedSellQueue: false,
+  excludeLockedBuyQueue: false,
+  markets: ['BOURSE', 'FARABOURSE', 'BASE_FARABOURSE'],
+};
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   currencyUnit: 'TOMAN',
@@ -39,6 +54,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
     undervaluedMosMinPct: 25,
     overvaluedMosMaxPct: 10,
   },
+  universeFilter: DEFAULT_UNIVERSE_FILTER,
 };
 
 export interface DataSyncLogRow {
@@ -178,6 +194,14 @@ class FundevoDatabase {
         records_affected INTEGER NOT NULL,
         executed_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS market_universe (
+        ins_code TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
+        market TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
   }
 
@@ -264,17 +288,50 @@ class FundevoDatabase {
         recordsAffected: SEED_COMPANIES.length,
       });
     }
+
+    const uniCount = this.db.prepare('SELECT COUNT(*) as cnt FROM market_universe').get() as { cnt: number };
+    if (uniCount.cnt === 0) {
+      this.upsertMarketUniverse(universeSeedJson as MarketUniverseStock[]);
+    }
   }
 
   private migrateOutdatedSeedData() {
     // Idempotently upgrade legacy pre-1405 demo seed values in existing desktop SQLite DBs
     const settings = this.getSettings();
+    let settingsChanged = false;
+    const nextSettings = { ...settings };
     if (settings.primaryFreeFxSource === 'Investats.net') {
-      this.saveSettings({
-        ...settings,
-        primaryFreeFxSource: 'Tabloo (GitHub)',
-        backupFreeFxSource: 'Iran-Market (GitHub)',
-      });
+      nextSettings.primaryFreeFxSource = 'Tabloo (GitHub)';
+      nextSettings.backupFreeFxSource = 'Iran-Market (GitHub)';
+      settingsChanged = true;
+    }
+    if (!settings.universeFilter) {
+      nextSettings.universeFilter = DEFAULT_UNIVERSE_FILTER;
+      settingsChanged = true;
+    } else if (
+      settings.universeFilter.minDailyValueRial === 5_000_000_000 &&
+      settings.universeFilter.maxSpreadPct === 10
+    ) {
+      nextSettings.universeFilter = DEFAULT_UNIVERSE_FILTER;
+      settingsChanged = true;
+    }
+    if (settingsChanged) {
+      this.saveSettings(nextSettings);
+    }
+
+    const uniCount = this.db.prepare('SELECT COUNT(*) as cnt FROM market_universe').get() as { cnt: number };
+    if (uniCount.cnt === 0) {
+      this.upsertMarketUniverse(universeSeedJson as MarketUniverseStock[]);
+    }
+
+    // Reconcile corrected TSETMC insCodes for seeded companies on existing DBs
+    const seedById = new Map(SEED_COMPANIES.map((s) => [s.id, s]));
+    for (const c of this.getCompanies()) {
+      const seedMatch = seedById.get(c.id);
+      if (seedMatch && c.tsetmcInsCode !== seedMatch.tsetmcInsCode) {
+        c.tsetmcInsCode = seedMatch.tsetmcInsCode;
+        this.saveCompany(c);
+      }
     }
 
     const legacyFree = this.db
@@ -497,6 +554,37 @@ class FundevoDatabase {
       .run(ev.id, ev.companyId, ev.agmDate, JSON.stringify(ev));
   }
 
+  public getMarketUniverse(): MarketUniverseStock[] {
+    const rows = this.db
+      .prepare('SELECT payload FROM market_universe ORDER BY symbol ASC')
+      .all() as { payload: string }[];
+    return rows.map((r) => JSON.parse(r.payload));
+  }
+
+  public getUniverseStockByInsCode(insCode: string): MarketUniverseStock | null {
+    const row = this.db
+      .prepare('SELECT payload FROM market_universe WHERE ins_code = ?')
+      .get(insCode) as { payload: string } | undefined;
+    return row ? JSON.parse(row.payload) : null;
+  }
+
+  public upsertMarketUniverse(stocks: MarketUniverseStock[]) {
+    if (!stocks.length) return;
+    const stmt = this.db.prepare(
+      'INSERT OR REPLACE INTO market_universe (ins_code, symbol, market, payload, updated_at) VALUES (?, ?, ?, ?, ?)'
+    );
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      for (const s of stocks) {
+        stmt.run(s.insCode, s.symbol, s.market, JSON.stringify(s), s.updatedAt);
+      }
+      this.db.exec('COMMIT;');
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
   public getWatchlist(): string[] {
     const rows = this.db.prepare('SELECT company_id FROM watchlists').all() as { company_id: string }[];
     return rows.map((r) => r.company_id);
@@ -508,6 +596,28 @@ class FundevoDatabase {
       this.db.prepare('DELETE FROM watchlists WHERE company_id = ?').run(companyId);
     } else {
       this.db.prepare('INSERT INTO watchlists (company_id, added_at) VALUES (?, ?)').run(companyId, new Date().toISOString());
+    }
+    return this.getWatchlist();
+  }
+
+  public setWatchlistBulk(companyIds: string[], action: 'ADD' | 'REMOVE' | 'REPLACE'): string[] {
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      if (action === 'REPLACE') {
+        this.db.prepare('DELETE FROM watchlists').run();
+      }
+      if (action === 'REMOVE') {
+        const del = this.db.prepare('DELETE FROM watchlists WHERE company_id = ?');
+        for (const id of companyIds) del.run(id);
+      } else {
+        const ins = this.db.prepare('INSERT OR IGNORE INTO watchlists (company_id, added_at) VALUES (?, ?)');
+        for (const id of companyIds) ins.run(id, now);
+      }
+      this.db.exec('COMMIT;');
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
     }
     return this.getWatchlist();
   }

@@ -67,12 +67,22 @@ export const DashboardPage: React.FC = () => {
       });
   }, [marketHistory, timeRange, usdBasis, unit]);
 
+  const watchlist = data?.watchlist ?? [];
   const topOpportunities = useMemo(() => {
-    return analyzedCompanies
-      .filter((a) => a.liquidity.status !== 'NOT_TRADABLE')
-      .sort((a, b) => b.quality.qualityScore + (b.valuation.marginOfSafetyPct ?? -50) - (a.quality.qualityScore + (a.valuation.marginOfSafetyPct ?? -50)))
-      .slice(0, 5);
-  }, [analyzedCompanies]);
+    const base =
+      watchlist.length > 0
+        ? analyzedCompanies.filter((a) => watchlist.includes(a.company.id))
+        : analyzedCompanies;
+    const list = base.length > 0 ? base : analyzedCompanies;
+    return [...list]
+      .sort(
+        (a, b) =>
+          b.quality.qualityScore +
+          (b.valuation.marginOfSafetyPct ?? -50) -
+          (a.quality.qualityScore + (a.valuation.marginOfSafetyPct ?? -50))
+      )
+      .slice(0, 6);
+  }, [analyzedCompanies, watchlist]);
 
   const upcomingDividends = useMemo(() => {
     return dividendEvents.filter((d) => d.paymentStatus !== 'PAID').slice(0, 4);
@@ -475,18 +485,27 @@ export const DashboardPage: React.FC = () => {
       {/* Bottom Two-Column Summary: Top Screened Opportunities + Upcoming Dividends */}
       <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              منتخب غربالگری بنیادی (عبور از فیلتر نقدشوندگی)
+              {watchlist.length > 0 ? 'منتخب واچ‌لیست و ارزش‌گذاری بنیادی' : 'منتخب تحلیل بنیادی شرکت‌ها'}
             </h3>
-            <button
-              type="button"
-              onClick={() => setActiveSection('screener')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
-            >
-              <span>مشاهده ماتریس چهارگانه</span>
-              <ArrowUpLeft className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setActiveSection('settings')}
+                className="text-xs font-medium text-slate-600 hover:text-teal-700 hover:underline dark:text-slate-300 dark:hover:text-teal-400"
+              >
+                انتخاب سهم از کل بورس
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSection('screener')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+              >
+                <span>مشاهده ماتریس چهارگانه</span>
+                <ArrowUpLeft className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
           <div className="mt-3 overflow-x-auto">

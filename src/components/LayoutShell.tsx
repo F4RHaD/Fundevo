@@ -93,9 +93,12 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex w-64 shrink-0 flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
-          <span className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0">
-            Fundevo
-          </span>
+          <div className="flex items-center gap-2.5">
+            <img src="/favicon.png" alt="Fundevo" className="h-7 w-7 rounded-lg shrink-0" />
+            <span className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0">
+              Fundevo
+            </span>
+          </div>
           <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
             ارزش‌گذاری بورس
           </span>

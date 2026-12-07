@@ -1,6 +1,12 @@
 import express from 'express';
 import { db } from './db';
-import { syncAssetBenchmarks, syncExchangeRateAdapters, syncMarketDataAdapters } from './adapters/marketAdapters';
+import {
+  provisionCompanyFromUniverse,
+  syncAssetBenchmarks,
+  syncExchangeRateAdapters,
+  syncMarketDataAdapters,
+  syncMarketUniverseFromTsetmc,
+} from './adapters/marketAdapters';
 import { analyzeCompany } from '../src/domain/analyzer';
 import { computeMarketStatus, toJalali } from '../src/domain/jalali';
 import { computeAggregateMarketPE } from '../src/domain/ratios';
@@ -21,6 +27,7 @@ export function buildBootstrapPayload() {
   const marketHistory = db.getMarketHistory();
   const exchangeRates = db.getExchangeRates();
   const companies = db.getCompanies();
+  const marketUniverse = db.getMarketUniverse();
   const assetSeries = db.getAssetSeries();
   const dividendEvents = db.getDividendEvents();
   const watchlist = db.getWatchlist();
@@ -114,8 +121,11 @@ export function buildBootstrapPayload() {
       dollarizedCenterUsd: computeDollarizedMarketCap(totalMarketCapRial, centerUsdRate),
       dailyTradingValueRial: latestMkt?.dailyValueRial ?? 245_000_000_000_000,
       avg30dTradingValueRial: 212_800_000_000_000,
-      listedCompaniesCount: 684,
-      activeSymbolsCount: 639,
+      listedCompaniesCount: marketUniverse.length > 50 ? marketUniverse.length : 773,
+      activeSymbolsCount:
+        marketUniverse.length > 50
+          ? marketUniverse.filter((s) => s.queueStatus !== 'HALTED').length
+          : 639,
       aggregatePE: latestMkt?.marketPE ?? samplePE.aggregatePE,
       exLossPE: latestMkt?.exLossPE ?? samplePE.exLossPE,
       historical5yAvgPE: 7.45,
@@ -130,10 +140,22 @@ export function buildBootstrapPayload() {
       equalWeightedDailyChangePct: 0.74,
       retailTradingValueRial: 184_000_000_000_000,
       retailNetMoneyFlowRial: latestMkt?.retailNetFlowRial ?? 6_120_000_000_000,
-      positiveSymbolsCount: 412,
-      negativeSymbolsCount: 227,
-      buyQueuesCount: 64,
-      sellQueuesCount: 31,
+      positiveSymbolsCount:
+        marketUniverse.length > 50
+          ? marketUniverse.filter((s) => s.dailyChangePct > 0).length
+          : 412,
+      negativeSymbolsCount:
+        marketUniverse.length > 50
+          ? marketUniverse.filter((s) => s.dailyChangePct < 0).length
+          : 227,
+      buyQueuesCount:
+        marketUniverse.length > 50
+          ? marketUniverse.filter((s) => s.queueStatus === 'BUY_QUEUE').length
+          : 64,
+      sellQueuesCount:
+        marketUniverse.length > 50
+          ? marketUniverse.filter((s) => s.queueStatus === 'SELL_QUEUE').length
+          : 31,
       buyQueuesValueRial: 14_200_000_000_000,
       sellQueuesValueRial: 6_800_000_000_000,
       aboveMa50Pct: 62.4,
@@ -148,6 +170,7 @@ export function buildBootstrapPayload() {
     },
     fxAlerts,
     analyzedCompanies,
+    marketUniverse,
     assetSeries,
     dividendEvents,
     watchlist,
@@ -326,17 +349,78 @@ export function createApiApp() {
     }
   });
 
-  app.post('/api/watchlist/toggle', (req, res) => {
+  app.post('/api/universe/sync', async (_req, res) => {
     try {
-      const { companyId } = req.body as { companyId: string };
-      if (!companyId) {
-        res.status(400).json({ error: 'شناسه شرکت الزامی است' });
+      const result = await syncMarketUniverseFromTsetmc();
+      res.json({ ok: true, result, data: buildBootstrapPayload() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در همگام‌سازی لیست بورس' });
+    }
+  });
+
+  app.post('/api/companies/open-universe', async (req, res) => {
+    try {
+      const { insCode } = req.body as { insCode?: string };
+      if (!insCode) {
+        res.status(400).json({ error: 'کد نماد (insCode) الزامی است' });
         return;
       }
-      db.toggleWatchlist(companyId);
-      res.json({ ok: true, data: buildBootstrapPayload() });
+      const company = await provisionCompanyFromUniverse(insCode, true);
+      if (!company) {
+        res.status(404).json({ error: 'نماد در فهرست بازار یافت نشد' });
+        return;
+      }
+      res.json({ ok: true, companyId: company.id, data: buildBootstrapPayload() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در ایجاد پرونده تحلیل شرکت' });
+    }
+  });
+
+  app.post('/api/watchlist/toggle', async (req, res) => {
+    try {
+      const { companyId, insCode } = req.body as { companyId?: string; insCode?: string };
+      let targetId = companyId;
+      if (insCode) {
+        const comp = await provisionCompanyFromUniverse(insCode, false);
+        if (comp) targetId = comp.id;
+      } else if (targetId && !db.getCompanyById(targetId)) {
+        const comp = await provisionCompanyFromUniverse(targetId, false);
+        if (comp) targetId = comp.id;
+      }
+      if (!targetId) {
+        res.status(400).json({ error: 'شناسه شرکت یا کد نماد الزامی است' });
+        return;
+      }
+      db.toggleWatchlist(targetId);
+      res.json({ ok: true, companyId: targetId, data: buildBootstrapPayload() });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در فهرست پیگیری' });
+    }
+  });
+
+  app.post('/api/watchlist/bulk', async (req, res) => {
+    try {
+      const { insCodes, companyIds, action } = req.body as {
+        insCodes?: string[];
+        companyIds?: string[];
+        action: 'ADD' | 'REMOVE' | 'REPLACE';
+      };
+      const targets: string[] = [...(companyIds ?? [])];
+      if (Array.isArray(insCodes) && insCodes.length > 0) {
+        for (const ins of insCodes) {
+          if (action === 'REMOVE') {
+            const existing = db.getCompanies().find((c) => c.tsetmcInsCode === ins || c.id === `uni-${ins}`);
+            if (existing) targets.push(existing.id);
+          } else {
+            const comp = await provisionCompanyFromUniverse(ins, false);
+            if (comp) targets.push(comp.id);
+          }
+        }
+      }
+      db.setWatchlistBulk(targets, action || 'ADD');
+      res.json({ ok: true, count: targets.length, data: buildBootstrapPayload() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در به‌روزرسانی گروهی واچ‌لیست' });
     }
   });
 

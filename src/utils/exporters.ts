@@ -1,23 +1,24 @@
-import * as XLSX from 'xlsx';
 import type { CurrencyUnit } from '../domain/types';
 import { rialToDisplayAmount, unitLabelFa } from '../domain/currency';
 import { formatJalaliDate } from '../domain/jalali';
 
-export function exportRowsToExcel(params: {
+export async function exportRowsToExcel(params: {
   filename: string;
   sheetName: string;
   rows: Record<string, string | number | boolean | null | undefined>[];
 }) {
+  const XLSX = await import('xlsx');
   const worksheet = XLSX.utils.json_to_sheet(params.rows);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, params.sheetName.slice(0, 31));
   XLSX.writeFile(workbook, `${params.filename}.xlsx`);
 }
 
-export function exportRowsToCsv(params: {
+export async function exportRowsToCsv(params: {
   filename: string;
   rows: Record<string, string | number | boolean | null | undefined>[];
 }) {
+  const XLSX = await import('xlsx');
   const worksheet = XLSX.utils.json_to_sheet(params.rows);
   const csv = XLSX.utils.sheet_to_csv(worksheet);
   const bom = '\uFEFF';

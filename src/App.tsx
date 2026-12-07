@@ -2,18 +2,25 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { LayoutShell } from './components/LayoutShell';
 import { FormulaAuditModal } from './components/FormulaAuditModal';
 import { DashboardPage } from './pages/DashboardPage';
-import { ExchangeRatesPage } from './pages/ExchangeRatesPage';
-import { AssetComparisonPage } from './pages/AssetComparisonPage';
-import { ScreenerPage } from './pages/ScreenerPage';
-import { CompanyDetailPage } from './pages/CompanyDetailPage';
-import { FinancialCalendarPage } from './pages/FinancialCalendarPage';
-import { PortfolioPage } from './pages/PortfolioPage';
-import { SettingsPage } from './pages/SettingsPage';
+
+const ExchangeRatesPage = lazy(() => import('./pages/ExchangeRatesPage').then((m) => ({ default: m.ExchangeRatesPage })));
+const AssetComparisonPage = lazy(() => import('./pages/AssetComparisonPage').then((m) => ({ default: m.AssetComparisonPage })));
+const ScreenerPage = lazy(() => import('./pages/ScreenerPage').then((m) => ({ default: m.ScreenerPage })));
+const CompanyDetailPage = lazy(() => import('./pages/CompanyDetailPage').then((m) => ({ default: m.CompanyDetailPage })));
+const FinancialCalendarPage = lazy(() => import('./pages/FinancialCalendarPage').then((m) => ({ default: m.FinancialCalendarPage })));
+const PortfolioPage = lazy(() => import('./pages/PortfolioPage').then((m) => ({ default: m.PortfolioPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+
+const PageFallback: React.FC = () => (
+  <div className="flex min-h-[260px] items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+    در حال بارگذاری بخش...
+  </div>
+);
 
 const MainRouter: React.FC = () => {
   const { loading, error, data, activeSection, refreshData } = useApp();
@@ -49,14 +56,16 @@ const MainRouter: React.FC = () => {
 
   return (
     <LayoutShell>
-      {activeSection === 'dashboard' && <DashboardPage />}
-      {activeSection === 'fx' && <ExchangeRatesPage />}
-      {activeSection === 'assets' && <AssetComparisonPage />}
-      {activeSection === 'screener' && <ScreenerPage />}
-      {activeSection === 'company' && <CompanyDetailPage />}
-      {activeSection === 'calendar' && <FinancialCalendarPage />}
-      {activeSection === 'portfolio' && <PortfolioPage />}
-      {activeSection === 'settings' && <SettingsPage />}
+      <Suspense fallback={<PageFallback />}>
+        {activeSection === 'dashboard' && <DashboardPage />}
+        {activeSection === 'fx' && <ExchangeRatesPage />}
+        {activeSection === 'assets' && <AssetComparisonPage />}
+        {activeSection === 'screener' && <ScreenerPage />}
+        {activeSection === 'company' && <CompanyDetailPage />}
+        {activeSection === 'calendar' && <FinancialCalendarPage />}
+        {activeSection === 'portfolio' && <PortfolioPage />}
+        {activeSection === 'settings' && <SettingsPage />}
+      </Suspense>
       <FormulaAuditModal />
     </LayoutShell>
   );

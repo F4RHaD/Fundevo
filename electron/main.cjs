@@ -108,6 +108,38 @@ function resolveWindowIcon() {
   return undefined;
 }
 
+function buildSplashDataUrl() {
+  const html = `<!doctype html>
+<html lang="fa" dir="rtl">
+<head><meta charset="utf-8"><style>
+  html,body{margin:0;height:100%;background:linear-gradient(145deg,#091c1a,#0f3d37);color:#f8fafc;font-family:Tahoma,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .card{text-align:center;padding:32px 40px;border-radius:20px;background:rgba(15,23,42,.38);border:1px solid rgba(45,212,191,.18);box-shadow:0 24px 60px rgba(0,0,0,.35)}
+  .mark{width:68px;height:68px;margin:0 auto 18px;border-radius:18px;background:linear-gradient(145deg,#0b2926,#0f4c45);border:1px solid rgba(110,231,183,.32);display:flex;align-items:center;justify-content:center}
+  .title{font-size:22px;font-weight:800;letter-spacing:-.02em;margin:0}
+  .sub{font-size:13px;color:#cbd5e1;margin-top:8px}
+  .bar{width:220px;height:4px;margin:20px auto 0;border-radius:99px;background:rgba(255,255,255,.12);overflow:hidden}
+  .bar>div{width:45%;height:100%;background:linear-gradient(90deg,#2dd4bf,#d4af37);border-radius:99px;animation:slide 1.1s ease-in-out infinite}
+  @keyframes slide{0%{transform:translateX(120%)}100%{transform:translateX(-220%)}}
+</style></head>
+<body>
+  <div class="card">
+    <div class="mark">
+      <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
+        <rect x="6" y="18" width="5" height="12" rx="1" fill="#5eead4"/>
+        <rect x="14" y="11" width="5" height="19" rx="1" fill="#5eead4"/>
+        <rect x="14" y="5" width="16" height="5" rx="1" fill="#d4af37"/>
+        <rect x="21" y="16" width="6" height="5" rx="1" fill="#5eead4"/>
+        <path d="M5 27L25 11" stroke="#d4af37" stroke-width="2.5" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <h1 class="title">Fundevo</h1>
+    <div class="sub">در حال راه‌اندازی هسته محاسباتی و پایگاه داده بورس ایران...</div>
+    <div class="bar"><div></div></div>
+  </div>
+</body></html>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
 function createWindow(targetUrl) {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -115,6 +147,7 @@ function createWindow(targetUrl) {
     minWidth: 1120,
     minHeight: 720,
     show: !isSmokeTest,
+    backgroundColor: '#0b2220',
     autoHideMenuBar: true,
     icon: resolveWindowIcon(),
     title: 'Fundevo — تحلیل بنیادی و سرمایه‌گذاری ارزش‌محور بورس ایران',
@@ -138,45 +171,50 @@ function createWindow(targetUrl) {
     }
   });
 
-  if (isSmokeTest) {
-    mainWindow.webContents.once('did-finish-load', async () => {
-      try {
-        await new Promise((r) => setTimeout(r, 1200));
-        const health = await httpGetJson(`${targetUrl}/api/health`);
-        const bootstrap = await httpGetJson(`${targetUrl}/api/bootstrap`);
-        const domCheck = await mainWindow.webContents.executeJavaScript(`(() => {
-          const root = document.getElementById('root');
-          const textLen = (document.body.innerText || '').trim().length;
-          const fontFamily = getComputedStyle(document.body).fontFamily;
-          return {
-            hasChildren: Boolean(root && root.children.length > 0),
-            textLen,
-            fontFamily,
-          };
-        })()`);
-
-        if (!health?.ok || !Array.isArray(bootstrap?.analyzedCompanies) || !domCheck.hasChildren || domCheck.textLen < 40) {
-          throw new Error(`Invalid smoke test state: ${JSON.stringify({ health, domCheck })}`);
-        }
-
-        writeLog(`SMOKE_TEST_PASSED: companies=${bootstrap.analyzedCompanies.length}, font=${domCheck.fontFamily}`);
-        console.log(`SMOKE_TEST_PASSED: companies=${bootstrap.analyzedCompanies.length}`);
-        if (embeddedServer) {
-          embeddedServer.close();
-        }
-        app.exit(0);
-      } catch (err) {
-        writeLog(`SMOKE_TEST_FAILED: ${err && err.stack ? err.stack : String(err)}`);
-        console.error('SMOKE_TEST_FAILED:', err);
-        app.exit(1);
-      }
-    });
+  if (isSmokeTest && targetUrl) {
+    attachSmokeTestListener(targetUrl);
   }
 
-  mainWindow.loadURL(targetUrl);
+  mainWindow.loadURL(targetUrl || buildSplashDataUrl());
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+  });
+}
+
+function attachSmokeTestListener(targetUrl) {
+  if (!mainWindow) return;
+  mainWindow.webContents.once('did-finish-load', async () => {
+    try {
+      await new Promise((r) => setTimeout(r, 1200));
+      const health = await httpGetJson(`${targetUrl}/api/health`);
+      const bootstrap = await httpGetJson(`${targetUrl}/api/bootstrap`);
+      const domCheck = await mainWindow.webContents.executeJavaScript(`(() => {
+        const root = document.getElementById('root');
+        const textLen = (document.body.innerText || '').trim().length;
+        const fontFamily = getComputedStyle(document.body).fontFamily;
+        return {
+          hasChildren: Boolean(root && root.children.length > 0),
+          textLen,
+          fontFamily,
+        };
+      })()`);
+
+      if (!health?.ok || !Array.isArray(bootstrap?.analyzedCompanies) || !domCheck.hasChildren || domCheck.textLen < 40) {
+        throw new Error(`Invalid smoke test state: ${JSON.stringify({ health, domCheck })}`);
+      }
+
+      writeLog(`SMOKE_TEST_PASSED: companies=${bootstrap.analyzedCompanies.length}, font=${domCheck.fontFamily}`);
+      console.log(`SMOKE_TEST_PASSED: companies=${bootstrap.analyzedCompanies.length}`);
+      if (embeddedServer) {
+        embeddedServer.close();
+      }
+      app.exit(0);
+    } catch (err) {
+      writeLog(`SMOKE_TEST_FAILED: ${err && err.stack ? err.stack : String(err)}`);
+      console.error('SMOKE_TEST_FAILED:', err);
+      app.exit(1);
+    }
   });
 }
 
@@ -206,6 +244,7 @@ if (!isSmokeTest) {
 }
 
 app.whenReady().then(async () => {
+  const startMs = Date.now();
   try {
     if (process.env.FUNDEVO_DESKTOP_URL) {
       createWindow(process.env.FUNDEVO_DESKTOP_URL);
@@ -215,6 +254,12 @@ app.whenReady().then(async () => {
     const dataDir = resolveDataDir();
     logFilePath = path.join(dataDir, 'desktop-startup.log');
     writeLog(`Starting Fundevo (packaged=${app.isPackaged}, platform=${process.platform}, arch=${process.arch}, execPath=${process.execPath})`);
+
+    // Show branded splash immediately so desktop launch feels instant while local server & SQLite warm up
+    if (!isSmokeTest) {
+      createWindow(null);
+      await new Promise((r) => setTimeout(r, 15));
+    }
 
     const distDir = path.join(__dirname, '..', 'dist');
     const serverBundle = path.join(__dirname, '..', 'dist-electron', 'server.cjs');
@@ -243,8 +288,12 @@ app.whenReady().then(async () => {
     embeddedServer = started.server;
 
     const targetUrl = `http://127.0.0.1:${started.port}`;
-    writeLog(`Embedded server ready at ${targetUrl} (db=${dbPath})`);
-    createWindow(targetUrl);
+    writeLog(`Embedded server ready at ${targetUrl} in ${Date.now() - startMs}ms (db=${dbPath})`);
+    if (mainWindow) {
+      mainWindow.loadURL(targetUrl);
+    } else {
+      createWindow(targetUrl);
+    }
   } catch (err) {
     const details = err && err.stack ? err.stack : String(err);
     writeLog(`FATAL STARTUP ERROR: ${details}`);

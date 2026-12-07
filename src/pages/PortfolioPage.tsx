@@ -19,6 +19,7 @@ export const PortfolioPage: React.FC = () => {
     toggleWatchlist,
     savePortfolioHolding,
     deletePortfolioHolding,
+    setActiveSection,
   } = useApp();
 
   const [companyId, setCompanyId] = useState<string>('foolad');
@@ -224,18 +225,27 @@ export const PortfolioPage: React.FC = () => {
 
       {/* Watchlist with Buy-Zone Alerts */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
           <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
             فهرست پیگیری و هشدارهای منطقه خرید ({toPersianDigits(watchlistItems.length)} نماد)
           </h3>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            هشدار خودکار هنگام رسیدن حاشیه امنیت به آستانه ارزش‌گذاری
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              هشدار خودکار هنگام رسیدن حاشیه امنیت به آستانه ارزش‌گذاری
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveSection('settings')}
+              className="rounded-lg border border-teal-700/30 bg-teal-50/70 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 dark:border-teal-500/40 dark:bg-teal-950/40 dark:text-teal-300"
+            >
+              انتخاب سهم از ۷۷۳ نماد بورس
+            </button>
+          </div>
         </div>
 
         {watchlistItems.length === 0 ? (
           <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-            هیچ نمادی در فهرست پیگیری وجود ندارد. از صفحه غربالگری بنیادی روی ستاره نماد کلیک کنید.
+            هیچ نمادی در فهرست پیگیری وجود ندارد. از صفحه «تنظیمات و فهرست بورس» یا «غربالگری» نمادهای دلخواه خود را به واچ‌لیست اضافه کنید.
           </div>
         ) : (
           <div className="mt-3 overflow-x-auto">
@@ -257,8 +267,7 @@ export const PortfolioPage: React.FC = () => {
                   const mos = item.valuation.marginOfSafetyPct;
                   const inBuyZone =
                     mos !== null &&
-                    mos >= settings.quadrantThresholds.undervaluedMosMinPct &&
-                    item.liquidity.status !== 'NOT_TRADABLE';
+                    mos >= settings.quadrantThresholds.undervaluedMosMinPct;
                   return (
                     <tr key={item.company.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                       <td className="py-3">
