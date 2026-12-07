@@ -23,17 +23,26 @@ export function computeRealGrowth(nominalGrowthPct: number | null, inflationPct:
   return nom.div(inf).minus(1).times(100).toNumber();
 }
 
-export function computeNormalizedNetIncome(stmt: FinancialStatementPeriod): {
+export function computeNormalizedNetIncome(
+  stmt: FinancialStatementPeriod,
+  industry?: IndustryType
+): {
   normalizedNetIncomeRial: number;
   nonRecurringAdjustmentRial: number;
 } {
   // Normalized Net Income = Reported Net Income - Non-recurring Gains + Non-recurring Losses
-  // Note: FX gains and asset sale gains beyond core operating income are flagged as non-recurring adjustments
+  // For export-oriented non-financial producers (e.g. metals, petrochemicals, mining),
+  // operational FX translation tied to export share is partly recurring; pure windfall revaluation is stripped.
+  const isFinancial = industry === 'BANK' || industry === 'INSURANCE' || industry === 'HOLDING' || industry === 'INVESTMENT';
+  const exportShare = stmt.exportRevenueSharePct ?? 0;
+  const recurringFxShare = !isFinancial && exportShare >= 20 ? Math.min(0.6, exportShare / 100) : 0;
+  const nonRecurringFxGain = Math.max(0, stmt.fxGainLoss || 0) * (1 - recurringFxShare);
+
   const nonRecurringGains = new Decimal(stmt.assetSaleGain || 0)
-    .plus(Math.max(0, stmt.fxGainLoss || 0))
+    .plus(nonRecurringFxGain)
     .plus(Math.max(0, stmt.nonOperatingIncome || 0) * 0.5);
   const nonRecurringLosses = new Decimal(stmt.nonRecurringLosses || 0).plus(
-    stmt.fxGainLoss < 0 ? Math.abs(stmt.fxGainLoss) : 0
+    stmt.fxGainLoss < 0 ? Math.abs(stmt.fxGainLoss) * (1 - recurringFxShare * 0.5) : 0
   );
   const adjustment = nonRecurringLosses.minus(nonRecurringGains);
   const normalized = new Decimal(stmt.netIncomeAttributableToParent || stmt.netIncome).plus(adjustment);
@@ -48,6 +57,7 @@ export function computeRatios(params: {
   industry: IndustryType;
   waccPct?: number;
   inflationPct?: number;
+  effectiveTaxRatePct?: number;
 }): FinancialRatiosResult {
   const stmts = params.statements;
   const curr = stmts[stmts.length - 1];
@@ -56,6 +66,7 @@ export function computeRatios(params: {
   const yearsSpan = Math.max(1, stmts.length - 1);
   const waccPct = params.waccPct ?? 34;
   const inflationPct = params.inflationPct ?? 35;
+  const fallbackTaxRate = Math.max(0, Math.min(0.35, (params.effectiveTaxRatePct ?? 22) / 100));
 
   const avgEquity = (curr.commonEquity + prev.commonEquity) / 2;
   const avgAssets = (curr.totalAssets + prev.totalAssets) / 2;
@@ -69,7 +80,9 @@ export function computeRatios(params: {
 
   const preTaxIncome = curr.operatingIncome - curr.interestExpense + curr.nonOperatingIncome;
   const effectiveTaxRate =
-    preTaxIncome > 0 && curr.taxExpense >= 0 ? Math.min(0.35, curr.taxExpense / preTaxIncome) : 0.22;
+    preTaxIncome > 0 && curr.taxExpense > 0
+      ? Math.min(0.35, curr.taxExpense / preTaxIncome)
+      : fallbackTaxRate;
 
   const nopatRial = new Decimal(curr.operatingIncome).times(1 - effectiveTaxRate).round().toNumber();
 
@@ -82,9 +95,7 @@ export function computeRatios(params: {
       ? Number(new Decimal(curr.netIncomeAttributableToParent).div(avgEquity).times(100).toFixed(2))
       : null;
   const roaPct =
-    avgAssets > 0 && params.industry !== 'BANK' && params.industry !== 'INSURANCE'
-      ? Number(new Decimal(curr.netIncome).div(avgAssets).times(100).toFixed(2))
-      : avgAssets > 0
+    avgAssets > 0
       ? Number(new Decimal(curr.netIncome).div(avgAssets).times(100).toFixed(2))
       : null;
 
@@ -105,7 +116,10 @@ export function computeRatios(params: {
   const netMarginPct =
     curr.revenue > 0 ? Number(((curr.netIncome / curr.revenue) * 100).toFixed(2)) : null;
 
-  const { normalizedNetIncomeRial, nonRecurringAdjustmentRial } = computeNormalizedNetIncome(curr);
+  const { normalizedNetIncomeRial, nonRecurringAdjustmentRial } = computeNormalizedNetIncome(
+    curr,
+    params.industry
+  );
 
   const revenueCagr3yPct =
     stmts.length >= 2 ? computeCAGR(oldest.revenue, curr.revenue, yearsSpan) : null;

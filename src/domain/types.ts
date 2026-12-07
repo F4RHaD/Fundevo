@@ -153,6 +153,8 @@ export interface LiquidityResult {
   activeDaysCount20d: number;
   activeDaysCount60d: number;
   activeDaysRatio60d: number;
+  unadjustedActiveDaysRatio60d: number;
+  hasOrderBookData: boolean;
   haltDaysCount60d: number;
   buyQueueDays60d: number;
   sellQueueDays60d: number;
@@ -164,7 +166,7 @@ export interface LiquidityResult {
   bidAskSpreadPct: number | null;
   orderBookImbalance: number | null;
   hardFilterFailures: string[];
-  subScores: Record<string, number>;
+  subScores: Record<string, number | null>;
 }
 
 export interface FinancialStatementPeriod {
@@ -380,6 +382,7 @@ export interface ProjectedYearRow {
   endingCashRial: number;
   endingEquityRial: number;
   endingTotalAssetsRial: number;
+  balanceSheetGapRial: number;
 }
 
 export type ScenarioName = 'BEAR' | 'BASE' | 'BULL';
@@ -417,10 +420,13 @@ export interface ValuationInputs {
   ebitdaRial: number;
   latestDpsRial: number;
   fcffForecastsRial: number[];
+  // Optional insurance quality inputs
+  combinedRatioPct?: number | null;
+  solvencyMarginPct?: number | null;
   // Optional holding / SOTP
   navTotalRial?: number;
   holdingDiscountPct?: number;
-  sotpSegments?: { name: string; method: string; fairValueRial: number }[];
+  sotpSegments?: { name: string; method: string; fairValueRial: number; valueType?: 'EV' | 'EQUITY' }[];
 }
 
 export interface ValuationResult {
@@ -446,6 +452,7 @@ export interface ValuationResult {
   marginOfSafetyPct: number | null;
   buyPriceThresholdRial: number | null;
   valuationScore: number; // 0..100
+  isEconomicallyDistressed: boolean;
   warnings: string[];
 }
 
@@ -481,7 +488,7 @@ export interface CompanyEntity {
     peerMedianPB: number;
     peerMedianEvEbitda: number;
     inflationAssumptionPct: number;
-    sotpSegments?: { name: string; method: string; fairValueRial: number }[];
+    sotpSegments?: { name: string; method: string; fairValueRial: number; valueType?: 'EV' | 'EQUITY' }[];
   };
 }
 

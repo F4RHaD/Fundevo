@@ -107,7 +107,9 @@ export function evaluateLiquidity(params: {
   const activeDaysCount20d = eligible20.filter((d) => d.tradeVolume > 0).length;
   const activeDaysCount60d = eligible60.filter((d) => d.tradeVolume > 0).length;
   const activeDaysRatio60d = eligible60.length > 0 ? activeDaysCount60d / eligible60.length : 0;
+  const unadjustedActiveDaysRatio60d = w60.length > 0 ? activeDaysCount60d / w60.length : 0;
   const haltDaysCount60d = w60.filter((d) => d.isHalted).length;
+  const haltRatio60d = w60.length > 0 ? haltDaysCount60d / w60.length : 0;
 
   const buyQueueDays60d = eligible60.filter((d) => d.hasBuyQueue).length;
   const sellQueueDays60d = eligible60.filter((d) => d.hasSellQueue).length;
@@ -138,6 +140,7 @@ export function evaluateLiquidity(params: {
       (latest.bidDepthValueRial - latest.askDepthValueRial) /
       (latest.bidDepthValueRial + latest.askDepthValueRial);
   }
+  const hasOrderBookData = bidAskSpreadPct !== null;
 
   // Hard Filters
   const hardFilterFailures: string[] = [];
@@ -146,6 +149,11 @@ export function evaluateLiquidity(params: {
   }
   if (w20.length < 10 || eligible60.length < 15) {
     hardFilterFailures.push('سابقه معاملاتی کافی برای ارزیابی نقدشوندگی وجود ندارد');
+  }
+  if (haltRatio60d > 0.35) {
+    hardFilterFailures.push(
+      `توقف‌های مکرر یا طولانی (${(haltRatio60d * 100).toFixed(0)}٪ روزهای ۶۰ روز اخیر) نقدشوندگی را مختل کرده است`
+    );
   }
   if (activeDaysRatio60d < thresholds.minActiveDaysRatio) {
     hardFilterFailures.push(
@@ -175,8 +183,8 @@ export function evaluateLiquidity(params: {
   const turnover60 = freeFloatTurnover60d ?? 0;
   const volumeAndTurnoverScore = clamp((turnover60 / 12) * 100);
 
-  // 3. Active trading days
-  const activeDaysScore = clamp(activeDaysRatio60d * 100);
+  // 3. Active trading days (blends eligible days ratio & unadjusted calendar presence)
+  const activeDaysScore = clamp((activeDaysRatio60d * 0.7 + unadjustedActiveDaysRatio60d * 0.3) * 100);
 
   // 4. Locked Sell Queue (0% -> 100, >=35% -> 0)
   const lockedSellQueueScore = clamp(100 - (lockedSellRatio60d / 0.35) * 100);
@@ -184,22 +192,22 @@ export function evaluateLiquidity(params: {
   // 5. Locked Buy Queue (0% -> 100, >=40% -> 20)
   const lockedBuyQueueScore = clamp(100 - (lockedBuyRatio60d / 0.4) * 80);
 
-  // 6. Order Book & Spread
-  let orderBookScore = 70; // Neutral if order book not available
-  if (bidAskSpreadPct !== null) {
-    orderBookScore = clamp(100 - bidAskSpreadPct * 20);
-  }
+  // 6. Order Book & Spread (re-normalized out when missing so no fake 70 is injected)
+  const orderBookScore: number | null = hasOrderBookData
+    ? clamp(100 - (bidAskSpreadPct as number) * 20)
+    : null;
 
   // 7. Halt Frequency (0 halts in 60d -> 100, >=12 halts -> 0)
   const haltFrequencyScore = clamp(100 - (haltDaysCount60d / 12) * 100);
 
+  const activeOrderBookWeight = orderBookScore !== null ? weights.orderBookAndSpread : 0;
   const totalWeight =
     weights.tradingValueStability +
     weights.volumeAndTurnover +
     weights.activeDays +
     weights.lockedSellQueue +
     weights.lockedBuyQueue +
-    weights.orderBookAndSpread +
+    activeOrderBookWeight +
     weights.haltFrequency;
 
   const weightedScore =
@@ -208,7 +216,7 @@ export function evaluateLiquidity(params: {
       activeDaysScore * weights.activeDays +
       lockedSellQueueScore * weights.lockedSellQueue +
       lockedBuyQueueScore * weights.lockedBuyQueue +
-      orderBookScore * weights.orderBookAndSpread +
+      (orderBookScore ?? 0) * activeOrderBookWeight +
       haltFrequencyScore * weights.haltFrequency) /
     Math.max(1, totalWeight);
 
@@ -247,6 +255,8 @@ export function evaluateLiquidity(params: {
     activeDaysCount20d,
     activeDaysCount60d,
     activeDaysRatio60d: Number((activeDaysRatio60d * 100).toFixed(1)),
+    unadjustedActiveDaysRatio60d: Number((unadjustedActiveDaysRatio60d * 100).toFixed(1)),
+    hasOrderBookData,
     haltDaysCount60d,
     buyQueueDays60d,
     sellQueueDays60d,
@@ -264,7 +274,7 @@ export function evaluateLiquidity(params: {
       activeDays: Number(activeDaysScore.toFixed(1)),
       lockedSellQueue: Number(lockedSellQueueScore.toFixed(1)),
       lockedBuyQueue: Number(lockedBuyQueueScore.toFixed(1)),
-      orderBookAndSpread: Number(orderBookScore.toFixed(1)),
+      orderBookAndSpread: orderBookScore !== null ? Number(orderBookScore.toFixed(1)) : null,
       haltFrequency: Number(haltFrequencyScore.toFixed(1)),
     },
   };

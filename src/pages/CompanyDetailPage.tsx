@@ -66,7 +66,7 @@ export const CompanyDetailPage: React.FC = () => {
   }, [analyzed?.company.id]);
 
   const unit = data?.settings.currencyUnit ?? 'TOMAN';
-  const baseFxRial = data?.latestRates.centerRemittanceUsd?.rateValueRial ?? 645_000;
+  const baseFxRial = data?.latestRates.centerRemittanceUsd?.rateValueRial ?? 1_995_239;
   const company = analyzed?.company ?? null;
   const latestStmt = company ? company.statements[company.statements.length - 1] : null;
   const inWatchlist = company && data ? data.watchlist.includes(company.id) : false;
@@ -117,6 +117,8 @@ export const CompanyDetailPage: React.FC = () => {
         latestDpsRial:
           company.sharesOutstanding > 0 ? Math.round(latestStmt.dividendsPaid / company.sharesOutstanding) : 0,
         fcffForecastsRial: liveForecast.map((r) => r.fcffRial),
+        combinedRatioPct: analyzed.ratios.combinedRatioPct,
+        solvencyMarginPct: latestStmt.solvencyMarginPct ?? null,
         navTotalRial,
         holdingDiscountPct: latestStmt.holdingDiscountPct,
         sotpSegments: company.valuationParams.sotpSegments,
@@ -468,9 +470,18 @@ export const CompanyDetailPage: React.FC = () => {
                 )}
               </div>
 
-              {liveValuation.warnings.length > 0 && (
-                <div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-                  {liveValuation.warnings.join(' · ')}
+              {(liveValuation.isEconomicallyDistressed || liveValuation.warnings.length > 0) && (
+                <div className="space-y-2">
+                  {liveValuation.isEconomicallyDistressed && (
+                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+                      هشدار بحرانی ارزش ویژه: ارزش حقوق صاحبان سهام در مدل کمتر از صفر است (فشار بدهی یا جریان نقد آزاد منفی)
+                    </div>
+                  )}
+                  {liveValuation.warnings.length > 0 && (
+                    <div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                      {liveValuation.warnings.join(' · ')}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

@@ -9,17 +9,19 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Calculator, Download } from 'lucide-react';
+import { Calculator, Download, RefreshCw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { computeAssetComparison } from '../domain/assets';
 import {
   displayAmountToRial,
   formatMoney,
+  formatNumber,
   formatPct,
   rialToDisplayAmount,
   toPersianDigits,
   unitLabelFa,
 } from '../domain/currency';
+import { formatJalaliDate } from '../domain/jalali';
 import { exportRowsToExcel, moneyExportValue } from '../utils/exporters';
 
 const LINE_COLORS: Record<string, string> = {
@@ -32,13 +34,24 @@ const LINE_COLORS: Record<string, string> = {
   auto_index: '#dc2626',
 };
 
+const ASSET_UNIT_DESC: Record<string, string> = {
+  tedpix: 'واحد شاخص کل بورس',
+  equal_weighted: 'واحد شاخص هم‌وزن',
+  free_usd: 'هر ۱ دلار آمریکا (بازار آزاد)',
+  gold_18k: 'هر ۱ گرم طلای ۱۸ عیار',
+  emami_coin: 'هر ۱ قطعه سکه تمام امامی',
+  housing_tehran: 'میانگین هر مترمربع مسکن تهران (دیوار ۱۴۰۵)',
+  auto_index: 'شاخص خودرو (مرجع پژو ۲۰۶ تیندکس)',
+};
+
 type RangeChoice = '1Y' | '3Y' | '5Y' | '10Y';
 
 export const AssetComparisonPage: React.FC = () => {
-  const { data, setAuditFormulaKey } = useApp();
+  const { data, setAuditFormulaKey, syncMarketAdapters, syncFxAdapters } = useApp();
   const [range, setRange] = useState<RangeChoice>('5Y');
   const [mode, setMode] = useState<'RETURN_PCT' | 'FINAL_CAPITAL'>('RETURN_PCT');
   const [capitalInputDisplay, setCapitalInputDisplay] = useState<string>('100000000'); // Default 100M Toman
+  const [syncing, setSyncing] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([
     'tedpix',
     'equal_weighted',
@@ -59,15 +72,19 @@ export const AssetComparisonPage: React.FC = () => {
   }, [capitalInputDisplay, unit]);
 
   const { startDate, endDate } = useMemo(() => {
-    const end = '2026-12-06';
+    let maxDate = '2026-12-07';
+    for (const s of assetSeries) {
+      const lastPt = s.points[s.points.length - 1];
+      if (lastPt && lastPt.date > maxDate) maxDate = lastPt.date;
+    }
     const startMap: Record<RangeChoice, string> = {
       '1Y': '2025-03-21',
       '3Y': '2023-03-21',
       '5Y': '2021-03-21',
       '10Y': '2017-03-21',
     };
-    return { startDate: startMap[range], endDate: end };
-  }, [range]);
+    return { startDate: startMap[range], endDate: maxDate };
+  }, [range, assetSeries]);
 
   const visibleSeries = useMemo(
     () => assetSeries.filter((s) => selectedIds.includes(s.id)),
@@ -85,6 +102,15 @@ export const AssetComparisonPage: React.FC = () => {
     [visibleSeries, startDate, endDate, initialCapitalRial]
   );
 
+  const latestBySeriesId = useMemo(() => {
+    const map: Record<string, { value: number; date: string }> = {};
+    for (const s of assetSeries) {
+      const last = s.points[s.points.length - 1];
+      if (last) map[s.id] = { value: last.value, date: last.date };
+    }
+    return map;
+  }, [assetSeries]);
+
   if (!data) return null;
 
   const toggleAsset = (id: string) => {
@@ -93,15 +119,35 @@ export const AssetComparisonPage: React.FC = () => {
     );
   };
 
+  const handleSyncAssets = async () => {
+    setSyncing(true);
+    try {
+      await syncFxAdapters();
+      await syncMarketAdapters();
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const handleExport = () => {
-    const rows = comparison.rows.map((r) => ({
-      دارایی: r.nameFa,
-      بازدهی_درصدی: r.returnPct,
-      ارزش_نهایی_سرمایه: moneyExportValue(r.finalCapitalRial, unit),
-      واحد_پول: unitLabelFa(unit),
-      سطح_اعتبار_داده: r.qualityLabelFa,
-      منبع: r.source,
-    }));
+    const rows = comparison.rows.map((r) => {
+      const latest = latestBySeriesId[r.id];
+      const seriesObj = assetSeries.find((s) => s.id === r.id);
+      return {
+        دارایی: r.nameFa,
+        قیمت_روز_مبنا: latest
+          ? seriesObj?.unit === 'RIAL'
+            ? moneyExportValue(latest.value, unit)
+            : latest.value
+          : null,
+        تاریخ_آخرین_مشاهده: latest ? formatJalaliDate(latest.date) : '',
+        بازدهی_درصدی: r.returnPct,
+        ارزش_نهایی_سرمایه: moneyExportValue(r.finalCapitalRial, unit),
+        واحد_پول: unitLabelFa(unit),
+        سطح_اعتبار_داده: r.qualityLabelFa,
+        منبع: r.source,
+      };
+    });
     exportRowsToExcel({ filename: 'fundevo-asset-comparison', sheetName: 'مقایسه دارایی‌ها', rows });
   };
 
@@ -113,18 +159,27 @@ export const AssetComparisonPage: React.FC = () => {
             مقایسه بازدهی بازارها و دارایی‌ها
           </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            ارزیابی عملکرد بلندمدت بورس در برابر دلار آزاد، طلا، سکه، مسکن و خودرو با تفکیک سطح اعتبار داده‌ها
+            ارزیابی عملکرد بلندمدت بورس در برابر دلار آزاد، طلا، سکه، مسکن تهران و خودرو با نمایش قیمت روز مبنا و اعتبار منبع
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleSyncAssets}
+            disabled={syncing}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            <span>به‌روزرسانی برخط از Tabloo / مسکن / تیندکس</span>
+          </button>
           <button
             type="button"
             onClick={() => setAuditFormulaKey('ASSET_RETURN')}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:underline dark:text-teal-400"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:underline dark:text-teal-400 px-2"
           >
             <Calculator className="h-3.5 w-3.5" />
-            <span>فرمول بازدهی و سرمایه</span>
+            <span>فرمول بازدهی</span>
           </button>
           <button
             type="button"
@@ -134,6 +189,53 @@ export const AssetComparisonPage: React.FC = () => {
             <Download className="h-3.5 w-3.5" />
             <span>خروجی Excel</span>
           </button>
+        </div>
+      </div>
+
+      {/* Spot Price Basis Strip ("قیمت روز مبنا") */}
+      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+          <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+            قیمت روز مبنا و واحد مرجع دارایی‌ها (برای راستی‌آزمایی محاسبات بازدهی)
+          </h3>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            نمایش بر حسب {unitLabelFa(unit)} (شاخص‌های بورسی بدون واحد پولی)
+          </span>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {assetSeries.map((s) => {
+            const latest = latestBySeriesId[s.id];
+            return (
+              <div
+                key={s.id}
+                className="rounded-lg border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60"
+              >
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="h-2.5 w-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: LINE_COLORS[s.id] || '#334155' }}
+                  />
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
+                    {s.nameFa}
+                  </span>
+                </div>
+                <div className="mt-2 font-mono-num text-sm font-bold text-slate-900 dark:text-slate-50">
+                  {latest
+                    ? s.unit === 'RIAL'
+                      ? formatMoney(latest.value, unit)
+                      : `${formatNumber(latest.value, 0)} واحد`
+                    : 'ناموجود'}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-4">
+                  {ASSET_UNIT_DESC[s.id] ?? s.qualityLabelFa}
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400 border-t border-slate-200/70 pt-1.5 dark:border-slate-800">
+                  <span className="font-mono-num">{latest ? formatJalaliDate(latest.date) : '-'}</span>
+                  <span className="truncate" title={s.source}>{s.source}</span>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -262,7 +364,10 @@ export const AssetComparisonPage: React.FC = () => {
                   name={s.nameFa}
                   stroke={LINE_COLORS[s.id] || '#334155'}
                   strokeWidth={2}
-                  dot={{ r: 2.5 }}
+                  dot={false}
+                  activeDot={{ r: 4 }}
+                  connectNulls
+                  isAnimationActive={false}
                 />
               ))}
             </LineChart>
@@ -280,6 +385,7 @@ export const AssetComparisonPage: React.FC = () => {
             <thead>
               <tr className="border-b border-slate-100 text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <th className="py-2.5 font-medium">دارایی</th>
+                <th className="py-2.5 font-medium">قیمت روز مبنا (آخرین مشاهده)</th>
                 <th className="py-2.5 font-medium">بازدهی قیمتی</th>
                 <th className="py-2.5 font-medium">ارزش نهایی سرمایه ({unitLabelFa(unit)})</th>
                 <th className="py-2.5 font-medium">بازدهی با احتساب سود نقدی</th>
@@ -288,32 +394,52 @@ export const AssetComparisonPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {comparison.rows.map((row) => (
-                <tr key={row.id}>
-                  <td className="py-3 font-bold text-slate-900 dark:text-slate-100">{row.nameFa}</td>
-                  <td className="py-3 font-mono-num font-bold text-teal-700 dark:text-teal-400">
-                    {formatPct(row.returnPct, 1, true)}
-                  </td>
-                  <td className="py-3 font-mono-num font-semibold text-slate-900 dark:text-slate-100">
-                    {formatMoney(row.finalCapitalRial, unit, { compact: true })}
-                  </td>
-                  <td className="py-3 font-mono-num text-slate-700 dark:text-slate-300">
-                    {row.totalReturnPct !== undefined ? formatPct(row.totalReturnPct, 1, true) : 'ندارد'}
-                  </td>
-                  <td className="py-3">
-                    <span
-                      className={`font-medium ${
-                        row.qualityTier === 'ESTIMATED_LISTING'
-                          ? 'text-amber-700 dark:text-amber-400'
-                          : 'text-emerald-700 dark:text-emerald-400'
-                      }`}
-                    >
-                      {row.qualityLabelFa}
-                    </span>
-                  </td>
-                  <td className="py-3 text-slate-500 dark:text-slate-400">{row.source}</td>
-                </tr>
-              ))}
+              {comparison.rows.map((row) => {
+                const latest = latestBySeriesId[row.id];
+                const seriesObj = assetSeries.find((s) => s.id === row.id);
+                return (
+                  <tr key={row.id}>
+                    <td className="py-3 font-bold text-slate-900 dark:text-slate-100">{row.nameFa}</td>
+                    <td className="py-3 font-mono-num text-slate-800 dark:text-slate-200">
+                      {latest ? (
+                        <div>
+                          <div className="font-semibold">
+                            {seriesObj?.unit === 'RIAL'
+                              ? formatMoney(latest.value, unit)
+                              : `${formatNumber(latest.value, 0)} واحد`}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {formatJalaliDate(latest.date)}
+                          </div>
+                        </div>
+                      ) : (
+                        'ناموجود'
+                      )}
+                    </td>
+                    <td className="py-3 font-mono-num font-bold text-teal-700 dark:text-teal-400">
+                      {formatPct(row.returnPct, 1, true)}
+                    </td>
+                    <td className="py-3 font-mono-num font-semibold text-slate-900 dark:text-slate-100">
+                      {formatMoney(row.finalCapitalRial, unit, { compact: true })}
+                    </td>
+                    <td className="py-3 font-mono-num text-slate-700 dark:text-slate-300">
+                      {row.totalReturnPct !== undefined ? formatPct(row.totalReturnPct, 1, true) : 'ندارد'}
+                    </td>
+                    <td className="py-3">
+                      <span
+                        className={`font-medium ${
+                          row.qualityTier === 'ESTIMATED_LISTING'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {row.qualityLabelFa}
+                      </span>
+                    </td>
+                    <td className="py-3 text-slate-500 dark:text-slate-400">{row.source}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

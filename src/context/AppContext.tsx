@@ -150,7 +150,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const syncMarketAdapters = useCallback(async () => {
     await postAndSync('/api/market/sync', 'POST');
-    const msg = 'بررسی آداپترهای TSETMC و کدال انجام شد (گزارش در بخش مدیریت داده‌ها ثبت شد)';
+    const msg = 'همگام‌سازی داده‌های بورس، طلا، مسکن تهران و شاخص ۲۰۶ تیندکس انجام شد';
     showToast(msg);
     return msg;
   }, [postAndSync, showToast]);

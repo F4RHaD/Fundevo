@@ -1,6 +1,6 @@
 import express from 'express';
 import { db } from './db';
-import { syncExchangeRateAdapters, syncMarketDataAdapters } from './adapters/marketAdapters';
+import { syncAssetBenchmarks, syncExchangeRateAdapters, syncMarketDataAdapters } from './adapters/marketAdapters';
 import { analyzeCompany } from '../src/domain/analyzer';
 import { computeMarketStatus, toJalali } from '../src/domain/jalali';
 import { computeAggregateMarketPE } from '../src/domain/ratios';
@@ -33,7 +33,7 @@ export function buildBootstrapPayload() {
     exchangeRates.find((r) => r.rateType === 'CENTER_REMITTANCE_USD') ?? null;
   const latestCenterCash = exchangeRates.find((r) => r.rateType === 'CENTER_CASH_USD') ?? null;
 
-  const baseFxRial = latestCenterRemittance?.rateValueRial ?? 645_000;
+  const baseFxRial = latestCenterRemittance?.rateValueRial ?? 1_995_239;
 
   const analyzedCompanies = companies.map((company) =>
     analyzeCompany({
@@ -85,12 +85,22 @@ export function buildBootstrapPayload() {
       ((latestFreeUsd.rateValueRial - latestCenterRemittance.rateValueRial) /
         latestCenterRemittance.rateValueRial) *
       100;
-    if (gapPct > 45 || gapPct < 0) {
+    if (gapPct > 58 || gapPct < 0) {
       fxAlerts.push(`شکاف غیرعادی میان نرخ آزاد و حواله مرکز مبادله (${gapPct.toFixed(1)}٪) مشاهده می‌شود`);
     }
   }
 
   const marketStatus = computeMarketStatus(new Date(), settings.marketSchedule, holidays);
+  const latestTedpixSeries = assetSeries.find((s) => s.id === 'tedpix');
+  const latestEwSeries = assetSeries.find((s) => s.id === 'equal_weighted');
+  const currentTedpix =
+    latestTedpixSeries?.points[latestTedpixSeries.points.length - 1]?.value ??
+    latestMkt?.tedpix ??
+    9_824_015;
+  const currentEqualWeighted =
+    latestEwSeries?.points[latestEwSeries.points.length - 1]?.value ??
+    latestMkt?.equalWeighted ??
+    2_932_998;
 
   return {
     settings,
@@ -102,8 +112,8 @@ export function buildBootstrapPayload() {
       totalMarketCapRial,
       dollarizedFreeUsd: computeDollarizedMarketCap(totalMarketCapRial, freeUsdRate),
       dollarizedCenterUsd: computeDollarizedMarketCap(totalMarketCapRial, centerUsdRate),
-      dailyTradingValueRial: latestMkt?.dailyValueRial ?? 129_500_000_000_000,
-      avg30dTradingValueRial: 112_800_000_000_000,
+      dailyTradingValueRial: latestMkt?.dailyValueRial ?? 245_000_000_000_000,
+      avg30dTradingValueRial: 212_800_000_000_000,
       listedCompaniesCount: 684,
       activeSymbolsCount: 639,
       aggregatePE: latestMkt?.marketPE ?? samplePE.aggregatePE,
@@ -114,12 +124,12 @@ export function buildBootstrapPayload() {
       marketPriceToSales: 1.42,
       marketCapToGdpPct: 41.8,
       sampleUniversePE: samplePE,
-      tedpix: latestMkt?.tedpix ?? 3_340_000,
+      tedpix: currentTedpix,
       tedpixDailyChangePct: 1.18,
-      equalWeightedIndex: latestMkt?.equalWeighted ?? 992_000,
+      equalWeightedIndex: currentEqualWeighted,
       equalWeightedDailyChangePct: 0.74,
-      retailTradingValueRial: 98_400_000_000_000,
-      retailNetMoneyFlowRial: latestMkt?.retailNetFlowRial ?? 4_120_000_000_000,
+      retailTradingValueRial: 184_000_000_000_000,
+      retailNetMoneyFlowRial: latestMkt?.retailNetFlowRial ?? 6_120_000_000_000,
       positiveSymbolsCount: 412,
       negativeSymbolsCount: 227,
       buyQueuesCount: 64,
@@ -246,6 +256,7 @@ export function createApiApp() {
   app.post('/api/fx/sync', async (_req, res) => {
     try {
       const syncResult = await syncExchangeRateAdapters();
+      await syncAssetBenchmarks();
       res.json({ ok: true, syncResult, data: buildBootstrapPayload() });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در همگام‌سازی نرخ ارز' });
@@ -254,8 +265,9 @@ export function createApiApp() {
 
   app.post('/api/market/sync', async (_req, res) => {
     try {
+      const fxResult = await syncExchangeRateAdapters();
       const syncResult = await syncMarketDataAdapters();
-      res.json({ ok: true, syncResult, data: buildBootstrapPayload() });
+      res.json({ ok: true, syncResult: { ...syncResult, fxAdded: fxResult.addedRates.length }, data: buildBootstrapPayload() });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در همگام‌سازی بازار' });
     }

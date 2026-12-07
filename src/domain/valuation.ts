@@ -9,6 +9,7 @@ import type {
   ValuationResult,
 } from './types';
 import { buildThreeStatementForecast } from './modeling';
+import { computeNormalizedNetIncome, computeRatios } from './ratios';
 
 export function computeDCF(params: {
   fcffForecastsRial: number[];
@@ -71,6 +72,9 @@ export function computeDCF(params: {
   const terminalSharePct = ev.gt(0) ? pvTerminalValue.div(ev).times(100).toNumber() : null;
   if (terminalSharePct !== null && terminalSharePct > 75) {
     warnings.push(`سهم ارزش پایانی (${terminalSharePct.toFixed(1)}٪) بسیار بالا است؛ به مفروضات رشد و نرخ تنزیل دقت کنید`);
+  }
+  if (equityValue.lte(0)) {
+    warnings.push('ارزش حقوق صاحبان سهام در مدل DCF منفی است؛ بار بدهی خالص یا جریان نقد آزاد منفی را بررسی کنید');
   }
 
   const perShare = equityValue.div(params.sharesOutstanding).round().toNumber();
@@ -173,12 +177,24 @@ export function computeValuation(params: {
   });
   warnings.push(...dcf.warnings);
 
-  // Gordon DDM (if stable payout and Ke > g)
+  // Gordon DDM (if stable payout and Ke > g, capped against unsustainable payout > 110% of normalized EPS)
   const ke = inputs.costOfEquityPct / 100;
   const g = inputs.terminalGrowthPct / 100;
   let ddmPerShareRial: number | null = null;
+  const normEpsRial =
+    inputs.sharesOutstanding > 0 ? inputs.normalizedNetIncomeRial / inputs.sharesOutstanding : 0;
   if (inputs.latestDpsRial > 0 && ke > g) {
-    ddmPerShareRial = Math.round((inputs.latestDpsRial * (1 + g)) / (ke - g));
+    let sustainableDps = inputs.latestDpsRial;
+    if (normEpsRial > 0 && inputs.latestDpsRial > normEpsRial * 1.1) {
+      sustainableDps = Math.max(0, normEpsRial * 0.9);
+      warnings.push('سود نقدی پرداختی بیش از ظرفیت سود تکرارشونده است و در مدل DDM تعدیل شد');
+    } else if (normEpsRial <= 0) {
+      sustainableDps = 0;
+      warnings.push('سود نرمال‌شده منفی/صفر است؛ مدل DDM برای این دوره اتکاپذیر نیست');
+    }
+    if (sustainableDps > 0) {
+      ddmPerShareRial = Math.round((sustainableDps * (1 + g)) / (ke - g));
+    }
   }
 
   // NAV (Holdings / Investments)
@@ -191,12 +207,19 @@ export function computeValuation(params: {
     priceToNav = Number((marketCapRial / inputs.navTotalRial).toFixed(2));
   }
 
-  // SOTP
+  // SOTP (avoid double-counting subsidiary debt when segments are already EQUITY-valued stakes)
   let sotpPerShareRial: number | null = null;
   if (inputs.sotpSegments && inputs.sotpSegments.length > 0 && inputs.sharesOutstanding > 0) {
-    const totalSegments = inputs.sotpSegments.reduce((s, x) => s + x.fairValueRial, 0);
+    const evSum = inputs.sotpSegments
+      .filter((x) => (x.valueType ?? 'EV') === 'EV')
+      .reduce((s, x) => s + x.fairValueRial, 0);
+    const eqSum = inputs.sotpSegments
+      .filter((x) => x.valueType === 'EQUITY')
+      .reduce((s, x) => s + x.fairValueRial, 0);
     const discount = (inputs.holdingDiscountPct ?? 0) / 100;
-    const equitySotp = (totalSegments - inputs.netDebtRial) * (1 - discount);
+    // Only subtract entity netDebt against EV segments; EQUITY portfolio segments already net subsidiary leverage
+    const grossEquitySotp = evSum > 0 ? evSum + eqSum - inputs.netDebtRial : eqSum;
+    const equitySotp = grossEquitySotp * (1 - discount);
     sotpPerShareRial = Math.max(0, Math.round(equitySotp / inputs.sharesOutstanding));
   }
 
@@ -221,16 +244,25 @@ export function computeValuation(params: {
     primaryIntrinsicPerShareRial =
       riPerShare !== null ? Math.round(riPerShare * 0.7 + peerPbVal * 0.3) : peerPbVal;
   } else if (industry === 'INSURANCE') {
-    primaryMethodUsed = 'ارزش‌گذاری ترکیبی ROE / P/B و سود نرمال‌شده بیمه';
+    primaryMethodUsed = 'ارزش‌گذاری بیمه (P/B تعدیل‌شده با نسبت ترکیبی و توانگری + P/E نرمال)';
+    const combined = inputs.combinedRatioPct ?? 100;
+    const solvency = inputs.solvencyMarginPct ?? 120;
+    const underwritingAdj =
+      combined <= 95
+        ? 1.1
+        : Math.max(0.55, 1 - (combined - 95) * 0.025);
+    const solvencyAdj = solvency < 100 ? 0.85 : solvency >= 140 ? 1.05 : 1;
+    const adjustedFairPB = inputs.peerMedianPB * underwritingAdj * solvencyAdj;
+
     const peerPbVal =
       inputs.sharesOutstanding > 0
-        ? Math.round((inputs.commonEquityRial * inputs.peerMedianPB) / inputs.sharesOutstanding)
+        ? Math.max(0, Math.round((inputs.commonEquityRial * adjustedFairPB) / inputs.sharesOutstanding))
         : 0;
     const normPeVal =
       inputs.normalizedNetIncomeRial > 0 && inputs.sharesOutstanding > 0
-        ? Math.round((inputs.normalizedNetIncomeRial * inputs.peerMedianPE) / inputs.sharesOutstanding)
+        ? Math.round((inputs.normalizedNetIncomeRial * inputs.peerMedianPE * underwritingAdj) / inputs.sharesOutstanding)
         : peerPbVal;
-    primaryIntrinsicPerShareRial = Math.round(peerPbVal * 0.5 + normPeVal * 0.5);
+    primaryIntrinsicPerShareRial = Math.round(peerPbVal * 0.55 + normPeVal * 0.45);
   } else if (industry === 'HOLDING' || industry === 'INVESTMENT') {
     if (sotpPerShareRial !== null) {
       primaryMethodUsed = 'مجموع اجزا (SOTP) با کسر تخفیف هلدینگ';
@@ -286,6 +318,10 @@ export function computeValuation(params: {
   void latestNi;
   void trailingEps;
 
+  const isEconomicallyDistressed =
+    (dcf.equityValueRial !== null && dcf.equityValueRial <= 0 && (primaryIntrinsicPerShareRial ?? 0) <= 0) ||
+    (primaryIntrinsicPerShareRial !== null && primaryIntrinsicPerShareRial <= 0);
+
   return {
     marketCapRial,
     enterpriseValueRial,
@@ -309,6 +345,7 @@ export function computeValuation(params: {
     marginOfSafetyPct,
     buyPriceThresholdRial,
     valuationScore,
+    isEconomicallyDistressed,
     warnings,
   };
 }
@@ -324,7 +361,14 @@ export function runScenarioAnalysis(params: {
 } {
   const { company, baseFxRateRial } = params;
   const latest = company.statements[company.statements.length - 1];
-  const prev = company.statements.length >= 2 ? company.statements[company.statements.length - 2] : latest;
+  const ratios = computeRatios({
+    statements: company.statements,
+    industry: company.industry,
+    waccPct: company.valuationParams.waccPct,
+    inflationPct: company.valuationParams.inflationAssumptionPct,
+    effectiveTaxRatePct: company.modelAssumptions.effectiveTaxRatePct,
+  });
+  const { normalizedNetIncomeRial } = computeNormalizedNetIncome(latest, company.industry);
   const netDebt = latest.shortTermDebt + latest.longTermDebt - latest.cashAndEquivalents;
 
   const evalScenario = (sc?: ScenarioAssumptionOverrides): number | null => {
@@ -360,19 +404,20 @@ export function runScenarioAnalysis(params: {
         peerMedianPB: company.valuationParams.peerMedianPB,
         peerMedianEvEbitda: company.valuationParams.peerMedianEvEbitda,
         forwardNetIncomeRial: forecast[0]?.netIncomeRial ?? latest.netIncomeAttributableToParent,
-        normalizedNetIncomeRial: latest.netIncomeAttributableToParent - latest.assetSaleGain - Math.max(0, latest.fxGainLoss),
+        normalizedNetIncomeRial,
         commonEquityRial: latest.commonEquity,
         revenueRial: latest.revenue,
         ebitdaRial: latest.operatingIncome + latest.depreciationAmortization,
         latestDpsRial:
           company.sharesOutstanding > 0 ? Math.round(latest.dividendsPaid / company.sharesOutstanding) : 0,
         fcffForecastsRial: forecast.map((r) => r.fcffRial),
+        combinedRatioPct: ratios.combinedRatioPct,
+        solvencyMarginPct: latest.solvencyMarginPct ?? null,
         navTotalRial: navTotal,
         holdingDiscountPct: latest.holdingDiscountPct,
         sotpSegments: company.valuationParams.sotpSegments,
       },
     });
-    void prev;
     return val.primaryIntrinsicPerShareRial;
   };
 

@@ -103,7 +103,7 @@ export const SettingsPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            <span>اجرای کامل آداپترها (TSETMC / کدال / ارز)</span>
+            <span>همگام‌سازی کامل داده‌ها (ارز / طلا / مسکن / تیندکس / بورس)</span>
           </button>
 
           <a

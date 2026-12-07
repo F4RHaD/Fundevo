@@ -101,7 +101,7 @@ export const ExchangeRatesPage: React.FC = () => {
             className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            <span>همگام‌سازی آداپترها (Investats / ICE)</span>
+            <span>همگام‌سازی آداپترها (Tabloo / Iran-Market / ICE)</span>
           </button>
           <button
             type="button"
@@ -114,7 +114,26 @@ export const ExchangeRatesPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Alerts */}
+      {/* FX Gap & Alerts */}
+      {latestRates.freeUsd && latestRates.centerRemittanceUsd && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            شکاف دلار آزاد با حواله مرکز مبادله (ICE):{' '}
+            <strong className="font-mono-num text-slate-900 dark:text-slate-100">
+              {formatMoney(latestRates.freeUsd.rateValueRial - latestRates.centerRemittanceUsd.rateValueRial, unit)}
+            </strong>{' '}
+            (معادل{' '}
+            <strong className="font-mono-num text-teal-700 dark:text-teal-400">
+              +{toPersianDigits((((latestRates.freeUsd.rateValueRial - latestRates.centerRemittanceUsd.rateValueRial) / latestRates.centerRemittanceUsd.rateValueRial) * 100).toFixed(1))}٪
+            </strong>
+            )
+          </span>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            مبنای ارزش دلاری بازار: دلار آزاد · مبنای مدل‌سازی صادرات و واردات: حواله ICE
+          </span>
+        </div>
+      )}
+
       {fxAlerts.length > 0 && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200 space-y-1">
           {fxAlerts.map((a, idx) => (
@@ -127,7 +146,7 @@ export const ExchangeRatesPage: React.FC = () => {
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            دلار آزاد (Investats / پشتیبان)
+            دلار آزاد (Tabloo / Iran-Market)
           </div>
           <div className="mt-2 font-mono-num text-2xl font-bold text-teal-700 dark:text-teal-400">
             {latestRates.freeUsd ? formatMoney(latestRates.freeUsd.rateValueRial, unit) : 'ناموجود'}
@@ -151,7 +170,7 @@ export const ExchangeRatesPage: React.FC = () => {
               : 'ناموجود'}
           </div>
           <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            کاربرد: مدل‌سازی درآمد صادراتی و بهای واردات شرکت‌ها
+            منبع: {latestRates.centerRemittanceUsd?.source ?? 'ثبت‌نشده'} · مدل‌سازی شرکت‌ها
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
             مشاهده: {formatJalaliDateTime(latestRates.centerRemittanceUsd?.observedAt)}
@@ -220,8 +239,8 @@ export const ExchangeRatesPage: React.FC = () => {
               onChange={(e) => setDisplayAmount(e.target.value)}
               placeholder={
                 unit === 'TOMAN'
-                  ? `مثلاً ${toPersianDigits(rialToDisplayAmount(812_000, 'TOMAN').toString())}`
-                  : `مثلاً ${toPersianDigits('812000')}`
+                  ? `مثلاً ${toPersianDigits(rialToDisplayAmount(2_925_000, 'TOMAN').toString())}`
+                  : `مثلاً ${toPersianDigits('2925000')}`
               }
               className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono-num text-sm dark:border-slate-700 dark:bg-slate-800"
             />

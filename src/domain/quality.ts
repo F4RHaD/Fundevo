@@ -70,8 +70,30 @@ export function evaluateBusinessQuality(params: {
 
   // 3. FCF & Earnings Quality (0..100)
   let fcfAndEarningsQuality = 50;
-  if (isBank || isInsurance) {
-    fcfAndEarningsQuality = clamp(65 - (ratios.nplRatioPct ?? 0) * 3);
+  if (isBank) {
+    const npl = ratios.nplRatioPct ?? 6;
+    const cov = ratios.coverageRatioPct ?? 60;
+    const nim = ratios.nimPct ?? 3.5;
+    fcfAndEarningsQuality = clamp(55 - npl * 2.5 + (cov >= 80 ? 12 : cov >= 50 ? 4 : -10) + (nim - 3) * 4);
+    if (latest.netIncome > 0 && latest.cfo < 0) {
+      redFlags.push('جریان نقد عملیاتی بانک منفی است');
+      fcfAndEarningsQuality = clamp(fcfAndEarningsQuality - 12);
+    }
+  } else if (isInsurance) {
+    const combined = ratios.combinedRatioPct ?? 102;
+    const loss = ratios.lossRatioPct ?? 78;
+    // Healthy combined ratio <= 92 -> 85+; combined > 100 means underwriting loss funded by investment income
+    fcfAndEarningsQuality = clamp(85 - Math.max(0, combined - 92) * 2.4 - Math.max(0, loss - 75) * 0.7);
+    if (combined <= 94 && latest.cfo > 0) {
+      strengths.push(`سودآوری باکیفیت بیمه‌گری با نسبت ترکیبی ${combined}٪ و جریان نقد مثبت`);
+    }
+    if (combined > 100) {
+      redFlags.push(`نسبت ترکیبی بالای ۱۰۰٪ (${combined}٪) نشان‌دهنده زیان عملیات بیمه‌گری و اتکا به درآمد سرمایه‌گذاری است`);
+    }
+    if (latest.netIncome > 0 && latest.cfo < 0) {
+      redFlags.push('جریان نقد عملیاتی شرکت بیمه منفی است و کیفیت نقدینگی سود پایین است');
+      fcfAndEarningsQuality = clamp(fcfAndEarningsQuality - 18);
+    }
   } else {
     const conv = ratios.cfoToNetIncome ?? 0;
     const convScore = conv >= 0.9 ? 55 : conv >= 0.6 ? 40 : conv > 0 ? 20 : 0;
@@ -205,12 +227,13 @@ export function evaluateBusinessQuality(params: {
     capitalAllocationScore * weights.capitalAllocation +
     auditQuality * weights.auditQuality;
 
-  // Severe Red Flag Cap: prevents low-quality companies with critical flaws from scoring > 65
+  // Severe Red Flag Cap: prevents low-quality companies with critical flaws from scoring > 58
   const hasCriticalFlag =
     auditReport.goingConcernFlag ||
     auditReport.opinion === 'ADVERSE' ||
     auditReport.opinion === 'DISCLAIMER' ||
-    (latest.netIncome > 0 && latest.cfo < 0 && !isBank && !isInsurance);
+    (latest.netIncome > 0 && latest.cfo < 0 && !isBank) ||
+    (isInsurance && (ratios.combinedRatioPct ?? 0) > 105 && (latest.solvencyMarginPct ?? 100) < 100);
 
   if (hasCriticalFlag) {
     rawScore = Math.min(rawScore, 58);
@@ -223,6 +246,10 @@ export function evaluateBusinessQuality(params: {
   if (!latest.isAudited) dataConfidencePct -= 12;
   if (statements.length < 3) dataConfidencePct -= 15;
   if (auditReport.scopeLimitationFlag) dataConfidencePct -= 15;
+  if (auditReport.restatementFlag) dataConfidencePct -= 6;
+  if (!latest.isConsolidated && (industry === 'HOLDING' || industry === 'MANUFACTURING')) {
+    dataConfidencePct -= 4;
+  }
 
   return {
     qualityScore,

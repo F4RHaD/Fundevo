@@ -14,9 +14,10 @@ import {
   toJalali,
 } from './jalali';
 import { evaluateLiquidity } from './liquidity';
-import { computeAggregateMarketPE, computeCAGR, computeRatios, computeRealGrowth } from './ratios';
+import { computeAggregateMarketPE, computeCAGR, computeNormalizedNetIncome, computeRatios, computeRealGrowth } from './ratios';
+import { buildThreeStatementForecast } from './modeling';
 import { evaluateBusinessQuality } from './quality';
-import { analyzeDilution, classifyQuadrant, computeBacktestMetrics, computeDCF } from './valuation';
+import { analyzeDilution, classifyQuadrant, computeBacktestMetrics, computeDCF, computeValuation } from './valuation';
 import { computeAssetComparison, evaluateDividendEligibility } from './assets';
 import type { DailyTradePoint, FinancialStatementPeriod } from './types';
 
@@ -291,7 +292,7 @@ test('Asset comparison and Dividend eligibility logic', () => {
         category: 'FX',
         qualityTier: 'DEALER_BENCHMARK',
         qualityLabelFa: 'مرجع معتبر',
-        source: 'Investats',
+        source: 'Tabloo',
         methodologyNote: '',
         unit: 'RIAL',
         points: [
@@ -355,4 +356,184 @@ test('Asset comparison and Dividend eligibility logic', () => {
     '2025-07-17'
   );
   assert.equal(eligLate.isEligible, false);
+});
+
+test('Audit fixes: dynamic order book weights, zero BS gap, export FX, insurance quality, SOTP equity vs EV, and distressed DCF', () => {
+  // 1. Missing order book returns null subScore (never synthetic 70) and prolonged halt (>35%) triggers hard filter
+  const noBookDays: DailyTradePoint[] = Array.from({ length: 60 }, (_, i) => ({
+    date: `2026-01-${String((i % 28) + 1).padStart(2, '0')}`,
+    closePriceRial: 10_000,
+    tradeVolume: 20_000_000,
+    tradeValueRial: 200_000_000_000,
+    isHalted: i < 24, // 40% halted
+    hasBuyQueue: false,
+    hasSellQueue: false,
+    isLockedBuyQueue: false,
+    isLockedSellQueue: false,
+    queueVolume: 0,
+    queueValueRial: 0,
+  }));
+  const liqNoBook = evaluateLiquidity({
+    history: noBookDays,
+    sharesOutstanding: 10_000_000_000,
+    freeFloatPct: 25,
+    isCurrentlyHalted: false,
+  });
+  assert.equal(liqNoBook.hasOrderBookData, false);
+  assert.equal(liqNoBook.subScores.orderBookAndSpread, null);
+  assert.equal(liqNoBook.status, 'NOT_TRADABLE');
+  assert.ok(liqNoBook.hardFilterFailures.some((f) => f.includes('توقف‌های مکرر')));
+
+  // 2. Three-statement model preserves exact accounting balance sheet identity even under cash deficit revolver
+  const stmt: FinancialStatementPeriod = {
+    periodLabel: '1403',
+    fiscalYearEndJalali: '1403/12/29',
+    isConsolidated: true,
+    isAudited: true,
+    reportVersion: 1,
+    isRestated: false,
+    revenue: 1_000_000,
+    cogs: 820_000,
+    grossProfit: 180_000,
+    sgaExpenses: 80_000,
+    operatingIncome: 100_000,
+    interestExpense: 30_000,
+    depreciationAmortization: 40_000,
+    nonOperatingIncome: 0,
+    assetSaleGain: 0,
+    fxGainLoss: 100_000,
+    investmentIncome: 0,
+    nonRecurringLosses: 0,
+    taxExpense: 15_000,
+    netIncome: 155_000,
+    netIncomeAttributableToParent: 155_000,
+    sharesOutstanding: 1_000,
+    cashAndEquivalents: 10_000,
+    excessCash: 0,
+    accountsReceivable: 150_000,
+    inventory: 150_000,
+    currentAssets: 350_000,
+    fixedAssets: 400_000,
+    totalAssets: 750_000,
+    accountsPayable: 80_000,
+    currentLiabilities: 200_000,
+    shortTermDebt: 100_000,
+    longTermDebt: 200_000,
+    totalLiabilities: 500_000,
+    commonEquity: 250_000,
+    minorityInterest: 0,
+    preferredEquity: 0,
+    cfo: 40_000,
+    capex: 180_000, // Heavy capex triggers cash deficit revolver
+    dividendsPaid: 90_000,
+    exportRevenueSharePct: 50,
+    combinedRatioPct: undefined,
+  } as unknown as FinancialStatementPeriod;
+
+  const forecast = buildThreeStatementForecast({
+    latestStatement: stmt,
+    industry: 'METALS',
+    assumptions: {
+      nominalCapacityUnits: 100,
+      practicalCapacityUnits: 100,
+      utilizationRatePct: 90,
+      salesToProductionRatioPct: 100,
+      baseSellingPriceRialPerUnit: 12_000,
+      fxRateRial: 2_000_000,
+      fxSensitivityPct: 60,
+      domesticInflationPct: 35,
+      sellingPriceGrowthPct: 25,
+      rawMaterialCostPctOfRev: 60,
+      energyCostPctOfRev: 10,
+      laborCostGrowthPct: 30,
+      overheadCostGrowthPct: 30,
+      capexPctOfRevenue: 28,
+      nwcPctOfDeltaRevenue: 15,
+      effectiveTaxRatePct: 20,
+      interestRateOnDebtPct: 22,
+      depreciationYears: 10,
+      payoutRatioPct: 95,
+    },
+    baseFxRateRial: 2_000_000,
+  });
+  assert.equal(forecast.length, 5);
+  for (const row of forecast) {
+    assert.equal(row.balanceSheetGapRial, 0);
+  }
+
+  // 3. Export-oriented producer retains partial operational FX translation vs non-exporter
+  const exporterNorm = computeNormalizedNetIncome(stmt, 'METALS');
+  const domesticNorm = computeNormalizedNetIncome({ ...stmt, exportRevenueSharePct: 0 }, 'SERVICES');
+  assert.ok(exporterNorm.normalizedNetIncomeRial > domesticNorm.normalizedNetIncomeRial);
+
+  // 4. Insurance quality uses combinedRatioPct & CFO instead of banking NPL
+  const insStmt: FinancialStatementPeriod = {
+    ...stmt,
+    cfo: -50_000,
+    netEarnedPremium: 500_000,
+    claimsIncurred: 470_000,
+    underwritingExpenses: 90_000, // Combined = 112%
+    solvencyMarginPct: 90,
+  };
+  const insRatios = computeRatios({ statements: [insStmt, insStmt], industry: 'INSURANCE' });
+  const insQuality = evaluateBusinessQuality({
+    industry: 'INSURANCE',
+    ratios: insRatios,
+    statements: [insStmt, insStmt],
+    auditReport: {
+      opinion: 'UNQUALIFIED',
+      opinionLabelFa: 'مقبول',
+      qualifiedClausesCount: 0,
+      emphasisOfMatterCount: 0,
+      goingConcernFlag: false,
+      contingentLiabilitiesNote: '',
+      relatedPartyTransactionsFlag: false,
+      restatementFlag: false,
+      doubtfulReceivablesFlag: false,
+      scopeLimitationFlag: false,
+      summaryNotes: [],
+    },
+    moatProfile: [],
+    capitalAllocation: {
+      dividendPolicySummary: '',
+      reinvestmentQualityScore: 5,
+      capitalRaiseDisciplineScore: 5,
+      relatedPartyRiskScore: 5,
+      notes: '',
+    },
+  });
+  assert.ok(insQuality.pillarScores.fcfAndEarningsQuality < 30);
+  assert.ok(insQuality.redFlags.some((r) => r.includes('نسبت ترکیبی')));
+
+  // 5. SOTP EQUITY segments do not subtract netDebt twice, and distressed DCF warns + flags
+  const holdVal = computeValuation({
+    industry: 'HOLDING',
+    forecastRows: forecast,
+    inputs: {
+      currentPriceRial: 100,
+      sharesOutstanding: 1000,
+      netDebtRial: 50_000,
+      minorityInterestRial: 0,
+      preferredEquityRial: 0,
+      waccPct: 34,
+      terminalGrowthPct: 18,
+      costOfEquityPct: 36,
+      requiredMarginOfSafetyPct: 25,
+      peerMedianPE: 6,
+      peerMedianPB: 1.5,
+      peerMedianEvEbitda: 5,
+      forwardNetIncomeRial: 10_000,
+      normalizedNetIncomeRial: 10_000,
+      commonEquityRial: 100_000,
+      revenueRial: 200_000,
+      ebitdaRial: 50_000,
+      latestDpsRial: 50, // unsustainable payout vs EPS=10 -> capped in DDM
+      fcffForecastsRial: [-100, -100, -100], // negative EV / distressed
+      holdingDiscountPct: 20,
+      sotpSegments: [{ name: 'پرتفوی سهام', method: 'بازار', fairValueRial: 200_000, valueType: 'EQUITY' }],
+    },
+  });
+  assert.equal(holdVal.sotpPerShareRial, 160); // 200,000 * 0.8 / 1000 without subtracting 50,000 netDebt twice
+  assert.ok(holdVal.warnings.some((w) => w.includes('DDM')));
+  assert.ok(holdVal.warnings.some((w) => w.includes('منفی')));
 });

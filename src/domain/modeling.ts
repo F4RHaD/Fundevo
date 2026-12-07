@@ -87,7 +87,7 @@ export function buildThreeStatementForecast(params: {
 
     const rawMatRatio = Math.max(0.05, (assumptions.rawMaterialCostPctOfRev + rawMatPctDelta) / 100);
     const energyRatio = Math.max(0.01, assumptions.energyCostPctOfRev / 100);
-    const laborAndOverheadRatio =
+    const baseLaborOverheadRatio =
       latestStatement.revenue > 0
         ? Math.max(
             0.05,
@@ -96,8 +96,20 @@ export function buildThreeStatementForecast(params: {
               assumptions.energyCostPctOfRev / 100
           )
         : 0.14;
+    // Escalate labor/overhead share slightly if labor/overhead growth differs from selling price growth
+    const avgLaborOverheadGrowth =
+      (assumptions.laborCostGrowthPct + assumptions.overheadCostGrowthPct) / 200;
+    const laborRatioStepFactor = Math.pow(
+      (1 + avgLaborOverheadGrowth) / Math.max(0.5, 1 + priceGrowthRate),
+      y
+    );
+    const laborAndOverheadRatio = Math.min(0.45, Math.max(0.03, baseLaborOverheadRatio * laborRatioStepFactor));
 
-    const depreciationDec = prevFixedAssets.div(Math.max(5, assumptions.depreciationYears));
+    const capexDec = revenueDec.times(capexPct / 100);
+    // Include mid-year CapEx addition in depreciation charge
+    const depYears = Math.max(5, assumptions.depreciationYears);
+    const depreciationDec = prevFixedAssets.plus(capexDec.times(0.5)).div(depYears);
+
     const cogsExDep = revenueDec.times(rawMatRatio + energyRatio + laborAndOverheadRatio);
     const cogsDec = cogsExDep.plus(depreciationDec);
     const grossProfitDec = revenueDec.minus(cogsDec);
@@ -111,7 +123,6 @@ export function buildThreeStatementForecast(params: {
     const taxDec = ebtDec.gt(0) ? ebtDec.times(assumptions.effectiveTaxRatePct / 100) : new Decimal(0);
     const netIncomeDec = ebtDec.minus(taxDec);
 
-    const capexDec = revenueDec.times(capexPct / 100);
     const targetNwc = revenueDec.times(
       latestStatement.revenue > 0
         ? Math.max(0.04, prevNwc.div(prevRevenue.gt(0) ? prevRevenue : 1).toNumber())
@@ -129,15 +140,28 @@ export function buildThreeStatementForecast(params: {
       ? netIncomeDec.times(assumptions.payoutRatioPct / 100)
       : new Decimal(0);
 
-    // Balance Sheet roll-forward
+    // Balance Sheet roll-forward with automatic revolver borrowing when cash < 0
     const endingFixedAssets = prevFixedAssets.plus(capexDec).minus(depreciationDec);
-    const endingDebt = prevDebt.times(0.97); // Gradual amortization
-    const debtChange = endingDebt.minus(prevDebt);
-    const endingCash = Decimal.max(0, prevCash.plus(cfoDec).minus(capexDec).minus(dividendsDec).plus(debtChange));
+    const plannedDebt = prevDebt.times(0.95);
+    const preRevolverCash = prevCash
+      .plus(cfoDec)
+      .minus(capexDec)
+      .minus(dividendsDec)
+      .plus(plannedDebt.minus(prevDebt));
+
+    const endingDebt = preRevolverCash.lt(0) ? plannedDebt.plus(preRevolverCash.abs()) : plannedDebt;
+    const endingCash = preRevolverCash.lt(0) ? new Decimal(0) : preRevolverCash;
     const endingEquity = prevEquity.plus(netIncomeDec).minus(dividendsDec);
-    const endingTotalAssets = endingCash.plus(targetNwc).plus(endingFixedAssets).plus(
-      Math.max(0, prevTotalAssets.minus(prevCash).minus(prevNwc).minus(prevFixedAssets).toNumber())
-    );
+    const otherAssetsAndNwcOffset = prevTotalAssets.minus(prevCash).minus(prevNwc).minus(prevFixedAssets);
+    const endingTotalAssets = endingCash.plus(targetNwc).plus(endingFixedAssets).plus(otherAssetsAndNwcOffset);
+
+    // Identity check: Delta TotalAssets should exactly match Delta Debt + Delta Equity
+    const balanceSheetGapRial = endingTotalAssets
+      .minus(prevTotalAssets)
+      .minus(endingDebt.minus(prevDebt))
+      .minus(endingEquity.minus(prevEquity))
+      .round()
+      .toNumber();
 
     rows.push({
       yearLabel,
@@ -162,6 +186,7 @@ export function buildThreeStatementForecast(params: {
       endingCashRial: endingCash.round().toNumber(),
       endingEquityRial: endingEquity.round().toNumber(),
       endingTotalAssetsRial: endingTotalAssets.round().toNumber(),
+      balanceSheetGapRial,
     });
 
     prevRevenue = revenueDec;

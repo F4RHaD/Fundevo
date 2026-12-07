@@ -67,19 +67,34 @@ jobs:
         shell: powershell
         run: |
           $env:FUNDEVO_SMOKE_TEST = '1'
-          $env:FUNDEVO_DATA_DIR = "$env:RUNNER_TEMP\fundevo-smoke-data"
-          $proc = Start-Process -FilePath ".\release\win-unpacked\Fundevo.exe" -NoNewWindow -PassThru
-          if (-not $proc.WaitForExit(35000)) {
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'fundevo-smoke-data'
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          $env:FUNDEVO_DATA_DIR = $smokeDir
+          $logPath = Join-Path $smokeDir 'desktop-startup.log'
+          $proc = Start-Process -FilePath ".\release\win-unpacked\Fundevo.exe" -PassThru
+          $deadline = (Get-Date).AddSeconds(35)
+          while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $proc.HasExited) {
             $proc.Kill()
+            if (Test-Path $logPath) { Get-Content $logPath }
             throw "Fundevo.exe smoke test timed out after 35s"
           }
-          if ($proc.ExitCode -ne 0) {
-            if (Test-Path "$env:RUNNER_TEMP\fundevo-smoke-data\desktop-startup.log") {
-              Get-Content "$env:RUNNER_TEMP\fundevo-smoke-data\desktop-startup.log"
-            }
-            throw "Fundevo.exe exited with code $($proc.ExitCode)"
+          $proc.WaitForExit()
+          if (Test-Path $logPath) {
+            Get-Content $logPath
+          } else {
+            throw "desktop-startup.log was not created"
           }
-          Get-Content "$env:RUNNER_TEMP\fundevo-smoke-data\desktop-startup.log"
+          $passed = Select-String -Path $logPath -Pattern 'SMOKE_TEST_PASSED' -Quiet
+          $exitCode = $proc.ExitCode
+          if (-not $passed) {
+            throw "SMOKE_TEST_PASSED marker missing in desktop-startup.log (exitCode=$exitCode)"
+          }
+          if ($null -ne $exitCode -and $exitCode -ne 0) {
+            throw "Fundevo.exe exited with code $exitCode"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Fundevo-Windows-Builds

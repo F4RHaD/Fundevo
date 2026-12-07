@@ -20,9 +20,10 @@ export const FORMULA_REGISTRY: Record<string, AuditFormulaMeta> = {
     outputUnit: 'امتیاز ۰ تا ۱۰۰',
     industryApplicability: 'تمامی صنایع بورس و فرابورس',
     calculationPeriod: 'پنجره ۲۰، ۶۰ و ۹۰ روز معاملاتی اخیر',
-    missingDataRules: 'در نبود سابقه معاملاتی کافی یا توقف نماد، فیلتر سخت فعال و سهم در فهرست رد نقدشوندگی قرار می‌گیرد.',
-    validationRules: 'روزهای توقف رسمی نماد از مخرج روزهای مجاز معامله حذف می‌شوند.',
-    version: '1.0.0',
+    missingDataRules:
+      'در نبود داده عمق سفارش‌ها (Bid/Ask)، وزن این زیرمعیار به‌طور خودکار بین سایر اجزا بازتوزیع می‌شود. در توقف نماد، کمبود سابقه یا توقف بالای ۳۵٪ روزها، فیلتر سخت فعال می‌شود.',
+    validationRules: 'نسبت روزهای فعال هم در پنجره بدون روزهای توقف و هم نسبت به کل ۶۰ روز معاملاتی کنترل می‌شود.',
+    version: '1.1.0',
   },
   MARKET_AGGREGATE_PE: {
     id: 'MKT-001',
@@ -92,9 +93,9 @@ export const FORMULA_REGISTRY: Record<string, AuditFormulaMeta> = {
     outputUnit: 'ریال یا تومان به ازای هر سهم',
     industryApplicability: 'شرکت‌های عملیاتی غیرمالی (در بانک و بیمه به‌تنهایی استفاده نمی‌شود)',
     calculationPeriod: 'افق پیش‌بینی ۵ ساله + ارزش پایانی',
-    missingDataRules: 'شرط الزامی WACC > g است؛ در غیر این صورت ارزش پایانی نامعتبر اعلام می‌شود.',
+    missingDataRules: 'شرط الزامی WACC > g است؛ در صورت منفی‌شدن ارزش حقوق صاحبان سهام، مقدار منفی گزارش و وضعیت هشدار (Distressed) فعال می‌شود.',
     validationRules: 'سهم ارزش پایانی از کل ارزش شرکت کنترل و در صورت عبور از ۷۵٪ هشدار داده می‌شود.',
-    version: '1.0.0',
+    version: '1.1.0',
   },
   MARGIN_OF_SAFETY: {
     id: 'VAL-002',

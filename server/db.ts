@@ -28,8 +28,8 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   currencyUnit: 'TOMAN',
   theme: 'light',
   decimals: 0,
-  primaryFreeFxSource: 'Investats.net',
-  backupFreeFxSource: 'Iran Market Data',
+  primaryFreeFxSource: 'Tabloo (GitHub)',
+  backupFreeFxSource: 'Iran-Market (GitHub)',
   staleDataWarningHours: 24,
   marketSchedule: DEFAULT_MARKET_SCHEDULE,
   liquidityThresholds: DEFAULT_LIQUIDITY_THRESHOLDS,
@@ -78,6 +78,7 @@ class FundevoDatabase {
     }
     this.initSchema();
     this.seedIfEmpty();
+    this.migrateOutdatedSeedData();
   }
 
   private initSchema() {
@@ -265,6 +266,79 @@ class FundevoDatabase {
     }
   }
 
+  private migrateOutdatedSeedData() {
+    // Idempotently upgrade legacy pre-1405 demo seed values in existing desktop SQLite DBs
+    const settings = this.getSettings();
+    if (settings.primaryFreeFxSource === 'Investats.net') {
+      this.saveSettings({
+        ...settings,
+        primaryFreeFxSource: 'Tabloo (GitHub)',
+        backupFreeFxSource: 'Iran-Market (GitHub)',
+      });
+    }
+
+    const legacyFree = this.db
+      .prepare('SELECT rate_value_rial FROM exchange_rates WHERE id = ?')
+      .get('fx-free-2') as { rate_value_rial: number } | undefined;
+    if (legacyFree && legacyFree.rate_value_rial === 812_000) {
+      const upsertFx = this.db.prepare(
+        `INSERT OR REPLACE INTO exchange_rates
+        (id, currency, rate_type, rate_value_rial, source, observed_at, retrieved_at, is_manual, is_verified, data_status, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const r of SEED_EXCHANGE_RATES) {
+        upsertFx.run(
+          r.id,
+          r.currency,
+          r.rateType,
+          r.rateValueRial,
+          r.source,
+          r.observedAt,
+          r.retrievedAt,
+          r.isManual ? 1 : 0,
+          r.isVerified ? 1 : 0,
+          r.dataStatus,
+          r.notes ?? ''
+        );
+      }
+
+      const upsertAsset = this.db.prepare('INSERT OR REPLACE INTO asset_price_history (id, payload) VALUES (?, ?)');
+      for (const a of SEED_ASSET_SERIES) {
+        upsertAsset.run(a.id, JSON.stringify(a));
+      }
+
+      const upsertMkt = this.db.prepare('INSERT OR REPLACE INTO market_overview_history (date, payload) VALUES (?, ?)');
+      for (const m of SEED_MARKET_HISTORY) {
+        upsertMkt.run(m.date, JSON.stringify(m));
+      }
+
+      const companies = this.getCompanies();
+      for (const c of companies) {
+        if (c.modelAssumptions.fxRateRial === 645_000) {
+          c.modelAssumptions.fxRateRial = 1_995_239;
+          c.scenarios = c.scenarios.map((s) => ({
+            ...s,
+            fxRateRial:
+              s.fxRateRial === 590_000
+                ? 1_820_000
+                : s.fxRateRial === 645_000
+                ? 1_995_239
+                : s.fxRateRial === 740_000
+                ? 2_350_000
+                : s.fxRateRial,
+          }));
+          if (c.id === 'parsan' && c.valuationParams.sotpSegments) {
+            c.valuationParams.sotpSegments = c.valuationParams.sotpSegments.map((seg) => ({
+              ...seg,
+              valueType: seg.valueType ?? 'EQUITY',
+            }));
+          }
+          this.saveCompany(c);
+        }
+      }
+    }
+  }
+
   public getSettings(): UserSettings {
     const row = this.db.prepare('SELECT payload FROM user_settings WHERE id = ?').get('default') as
       | { payload: string }
@@ -396,6 +470,18 @@ class FundevoDatabase {
   public getAssetSeries(): AssetTimeSeries[] {
     const rows = this.db.prepare('SELECT payload FROM asset_price_history').all() as { payload: string }[];
     return rows.map((r) => JSON.parse(r.payload));
+  }
+
+  public upsertAssetSeries(series: AssetTimeSeries) {
+    this.db
+      .prepare('INSERT OR REPLACE INTO asset_price_history (id, payload) VALUES (?, ?)')
+      .run(series.id, JSON.stringify(series));
+  }
+
+  public upsertMarketHistoryPoint(point: (typeof SEED_MARKET_HISTORY)[number]) {
+    this.db
+      .prepare('INSERT OR REPLACE INTO market_overview_history (date, payload) VALUES (?, ?)')
+      .run(point.date, JSON.stringify(point));
   }
 
   public getDividendEvents(): DividendCalendarEvent[] {

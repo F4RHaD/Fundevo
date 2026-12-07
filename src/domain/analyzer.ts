@@ -33,6 +33,7 @@ export function analyzeCompany(params: {
     industry: company.industry,
     waccPct: company.valuationParams.waccPct,
     inflationPct: company.valuationParams.inflationAssumptionPct,
+    effectiveTaxRatePct: company.modelAssumptions.effectiveTaxRatePct,
   });
 
   const quality = evaluateBusinessQuality({
@@ -85,6 +86,8 @@ export function analyzeCompany(params: {
       latestDpsRial:
         company.sharesOutstanding > 0 ? Math.round(latest.dividendsPaid / company.sharesOutstanding) : 0,
       fcffForecastsRial: forecast.map((r) => r.fcffRial),
+      combinedRatioPct: ratios.combinedRatioPct,
+      solvencyMarginPct: latest.solvencyMarginPct ?? null,
       navTotalRial,
       holdingDiscountPct: latest.holdingDiscountPct,
       sotpSegments: company.valuationParams.sotpSegments,
