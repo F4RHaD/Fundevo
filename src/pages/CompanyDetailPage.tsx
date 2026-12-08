@@ -511,8 +511,10 @@ export const CompanyDetailPage: React.FC = () => {
                   <div className="mt-1 font-mono-num font-bold">{formatNumber(liveValuation.evToEbitda, 2)}</div>
                 </div>
                 <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
-                  <div className="text-slate-500 dark:text-slate-400">بازده نقدی (Dividend Yield)</div>
-                  <div className="mt-1 font-mono-num font-bold">{formatPct(liveValuation.dividendYieldPct, 1)}</div>
+                  <div className="text-slate-500 dark:text-slate-400">بازده نقدی / بازده سود (EY)</div>
+                  <div className="mt-1 font-mono-num font-bold">
+                    {formatPct(liveValuation.dividendYieldPct, 1)} / {formatPct(liveValuation.earningsYieldPct, 1)}
+                  </div>
                 </div>
                 {liveValuation.sotpPerShareRial !== null && (
                   <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950 col-span-2">
@@ -807,6 +809,53 @@ export const CompanyDetailPage: React.FC = () => {
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-sm font-bold">نسبت‌های کلیدی سودآوری، نقدینگی و سلامت ترازنامه</h3>
+                <HelpTip
+                  title="نسبت‌های کیفیت و سلامت مالی"
+                  description="ترکیب حاشیه سود ناخالص/عملیاتی/خالص، بازده دارایی (ROA)، نسبت جاری، دوره وصول مطالبات (DSO) و پوشش هزینه مالی برای سنجش سلامت واقعی کسب‌وکار."
+                />
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">آخرین دوره گزارش‌شده</span>
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 text-xs">
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
+                <div className="text-slate-500 dark:text-slate-400">حاشیه سود ناخالص</div>
+                <div className="mt-1 font-mono-num font-bold">{formatPct(ratios.grossMarginPct, 1)}</div>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
+                <div className="text-slate-500 dark:text-slate-400">حاشیه سود عملیاتی / خالص</div>
+                <div className="mt-1 font-mono-num font-bold">
+                  {formatPct(ratios.operatingMarginPct, 1)} / {formatPct(ratios.netMarginPct, 1)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
+                <div className="text-slate-500 dark:text-slate-400">بازده دارایی‌ها (ROA)</div>
+                <div className="mt-1 font-mono-num font-bold">{formatPct(ratios.roaPct, 1)}</div>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
+                <div className="text-slate-500 dark:text-slate-400">نسبت جاری / وصول مطالبات</div>
+                <div className="mt-1 font-mono-num font-bold">
+                  {formatNumber(ratios.currentRatio, 2)} · {ratios.dsoDays !== null ? `${formatNumber(ratios.dsoDays, 0)} روز` : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
+                <div className="text-slate-500 dark:text-slate-400">نسبت بدهی / D/E</div>
+                <div className="mt-1 font-mono-num font-bold">
+                  {formatPct(ratios.debtRatioPct, 1)} / {formatNumber(ratios.debtToEquity, 2)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
+                <div className="text-slate-500 dark:text-slate-400">پوشش هزینه مالی</div>
+                <div className="mt-1 font-mono-num font-bold">
+                  {ratios.interestCoverage !== null ? `${formatNumber(ratios.interestCoverage, 1)}x` : 'بدون بدهی/هزینه'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <h3 className="text-sm font-bold">صورت‌های مالی تاریخی و سود نرمال‌شده ({unitLabelFa(unit)})</h3>
             <div className="mt-3 overflow-x-auto">
               <table className="w-full text-right text-xs">
@@ -888,12 +937,46 @@ export const CompanyDetailPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 text-xs">
-              <h3 className="text-sm font-bold">گزارش حسابرس مستقل و کیفیت گزارشگری</h3>
-              <div className="mt-2 font-semibold">
+            <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 text-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold">گزارش حسابرس مستقل و کنترل ریسک گزارشگری</h3>
+                <span className="font-mono-num text-[11px] font-semibold text-teal-700 dark:text-teal-400">
+                  اعتماد داده: {toPersianDigits(quality.dataConfidencePct)}٪
+                </span>
+              </div>
+              <div className="font-semibold">
                 اظهارنظر حسابرس: {company.auditReport.opinionLabelFa} · بند شرط: {toPersianDigits(company.auditReport.qualifiedClausesCount)} · بند تأکید: {toPersianDigits(company.auditReport.emphasisOfMatterCount)}
               </div>
-              <ul className="mt-2 space-y-1 text-slate-600 dark:text-slate-300">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 pt-1">
+                {(
+                  [
+                    ['تداوم فعالیت', company.auditReport.goingConcernFlag],
+                    ['اشخاص وابسته', company.auditReport.relatedPartyTransactionsFlag],
+                    ['مطالبات مشکوک‌الوصول', company.auditReport.doubtfulReceivablesFlag],
+                    ['تجدید ارائه', company.auditReport.restatementFlag],
+                    ['محدودیت رسیدگی', company.auditReport.scopeLimitationFlag],
+                    ['بدهی احتمالی', Boolean(company.auditReport.contingentLiabilitiesNote && !company.auditReport.contingentLiabilitiesNote.includes('ندارد') && !company.auditReport.contingentLiabilitiesNote.includes('در انتظار'))],
+                  ] as [string, boolean][]
+                ).map(([label, flagged]) => (
+                  <div
+                    key={label}
+                    className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 ${
+                      flagged
+                        ? 'border-rose-200 bg-rose-50/70 text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300'
+                        : 'border-emerald-200 bg-emerald-50/60 text-emerald-800 dark:border-emerald-900/40 dark:bg-emerald-950/20 dark:text-emerald-300'
+                    }`}
+                  >
+                    <span>{label}</span>
+                    <span className="font-bold">{flagged ? 'هشدار' : 'پاک'}</span>
+                  </div>
+                ))}
+              </div>
+              {company.auditReport.contingentLiabilitiesNote && (
+                <div className="rounded-lg bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:bg-slate-950 dark:text-slate-300">
+                  یادداشت بدهی‌های احتمالی: {company.auditReport.contingentLiabilitiesNote}
+                </div>
+              )}
+              <ul className="space-y-1 text-slate-600 dark:text-slate-300">
                 {company.auditReport.summaryNotes.map((n, i) => (
                   <li key={i}>• {n}</li>
                 ))}

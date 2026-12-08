@@ -165,6 +165,11 @@ export function computeValuation(params: {
       ? Number(((inputs.latestDpsRial / inputs.currentPriceRial) * 100).toFixed(2))
       : null;
 
+  const earningsYieldPct =
+    marketCapRial > 0 && inputs.normalizedNetIncomeRial > 0
+      ? Number(((inputs.normalizedNetIncomeRial / marketCapRial) * 100).toFixed(2))
+      : null;
+
   // DCF
   const dcf = computeDCF({
     fcffForecastsRial: inputs.fcffForecastsRial,
@@ -344,6 +349,7 @@ export function computeValuation(params: {
     priceToBook,
     evToEbitda,
     dividendYieldPct,
+    earningsYieldPct,
     dcfEnterpriseValueRial: dcf.enterpriseValueRial,
     dcfEquityValueRial: dcf.equityValueRial,
     dcfIntrinsicPerShareRial: dcf.intrinsicPerShareRial,

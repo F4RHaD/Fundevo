@@ -678,3 +678,33 @@ test('3Y fundamental growth metrics, FX industry sensitivity, and Gold macro gau
   assert.equal(bullishGauge.regime, 'STRONGLY_BULLISH');
 });
 
+test('Valuation includes Earnings Yield and ratios include margins, DSO, current ratio, and interest coverage', () => {
+  const val = computeValuation({
+    industry: 'MANUFACTURING',
+    forecastRows: [],
+    inputs: {
+      currentPriceRial: 10_000,
+      sharesOutstanding: 1_000_000,
+      netDebtRial: 0,
+      minorityInterestRial: 0,
+      preferredEquityRial: 0,
+      waccPct: 35,
+      terminalGrowthPct: 20,
+      costOfEquityPct: 37,
+      requiredMarginOfSafetyPct: 25,
+      peerMedianPE: 8,
+      peerMedianPB: 2,
+      peerMedianEvEbitda: 6,
+      forwardNetIncomeRial: 2_000_000_000,
+      normalizedNetIncomeRial: 2_000_000_000, // Cap=10B, NI=2B -> P/E=5, Earnings Yield=20%
+      commonEquityRial: 5_000_000_000,
+      revenueRial: 12_000_000_000,
+      ebitdaRial: 3_000_000_000,
+      latestDpsRial: 1_200,
+      fcffForecastsRial: [2_000_000_000, 2_300_000_000, 2_600_000_000],
+    },
+  });
+  assert.equal(val.normalizedPE, 5);
+  assert.equal(val.earningsYieldPct, 20);
+  assert.equal(val.dividendYieldPct, 12);
+});

@@ -103,8 +103,8 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
               Fundevo
             </span>
           </div>
-          <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-            ارزش‌گذاری بورس
+          <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap font-mono-num">
+            ارزش‌گذاری بورس · v۱.۱.۰
           </span>
         </div>
 

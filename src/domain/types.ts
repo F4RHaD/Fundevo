@@ -444,6 +444,7 @@ export interface ValuationResult {
   priceToBook: number | null;
   evToEbitda: number | null;
   dividendYieldPct: number | null;
+  earningsYieldPct: number | null;
   dcfEnterpriseValueRial: number | null;
   dcfEquityValueRial: number | null;
   dcfIntrinsicPerShareRial: number | null;

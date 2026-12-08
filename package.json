@@ -1,7 +1,7 @@
 {
   "name": "fundevo",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Fundevo <dev@fundevo.local>",
   "description": "نرم‌افزار دسکتاپ تحلیل بنیادی، ارزش‌گذاری ذاتی و سرمایه‌گذاری ارزش‌محور بورس ایران",
   "type": "module",
