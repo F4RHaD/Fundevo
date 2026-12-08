@@ -9,6 +9,8 @@ import { FormulaAuditModal } from './components/FormulaAuditModal';
 import { DashboardPage } from './pages/DashboardPage';
 
 const ExchangeRatesPage = lazy(() => import('./pages/ExchangeRatesPage').then((m) => ({ default: m.ExchangeRatesPage })));
+const FxSensitivityPage = lazy(() => import('./pages/FxSensitivityPage').then((m) => ({ default: m.FxSensitivityPage })));
+const GoldCommoditiesPage = lazy(() => import('./pages/GoldCommoditiesPage').then((m) => ({ default: m.GoldCommoditiesPage })));
 const AssetComparisonPage = lazy(() => import('./pages/AssetComparisonPage').then((m) => ({ default: m.AssetComparisonPage })));
 const ScreenerPage = lazy(() => import('./pages/ScreenerPage').then((m) => ({ default: m.ScreenerPage })));
 const CompanyDetailPage = lazy(() => import('./pages/CompanyDetailPage').then((m) => ({ default: m.CompanyDetailPage })));
@@ -59,6 +61,8 @@ const MainRouter: React.FC = () => {
       <Suspense fallback={<PageFallback />}>
         {activeSection === 'dashboard' && <DashboardPage />}
         {activeSection === 'fx' && <ExchangeRatesPage />}
+        {activeSection === 'fx-sensitivity' && <FxSensitivityPage />}
+        {activeSection === 'gold-commodities' && <GoldCommoditiesPage />}
         {activeSection === 'assets' && <AssetComparisonPage />}
         {activeSection === 'screener' && <ScreenerPage />}
         {activeSection === 'company' && <CompanyDetailPage />}

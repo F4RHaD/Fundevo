@@ -14,17 +14,18 @@ import {
 } from 'recharts';
 import { ArrowUpLeft, Calculator } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { HelpTip } from '../components/HelpTip';
 import {
   computeDollarizedMarketCap,
   formatMoney,
   formatNumber,
   formatPct,
   formatUsd,
-  rialToDisplayAmount,
+  rialToHemmat,
   toPersianDigits,
   unitLabelFa,
 } from '../domain/currency';
-import { formatJalaliDate } from '../domain/jalali';
+import { formatJalaliDate, formatJalaliDateTime } from '../domain/jalali';
 
 type ChartMetric = 'MARKET_CAP_USD' | 'MARKET_CAP_LOCAL' | 'MARKET_PE' | 'INDICES' | 'TRADING_FLOW';
 type TimeRange = '1Y' | '3Y' | '5Y' | '10Y';
@@ -39,7 +40,6 @@ export const DashboardPage: React.FC = () => {
   const analyzedCompanies = data?.analyzedCompanies ?? [];
   const dividendEvents = data?.dividendEvents ?? [];
   const unit = data?.settings.currencyUnit ?? 'TOMAN';
-  const decimals = data?.settings.decimals ?? 2;
 
   const filteredHistory = useMemo(() => {
     const cutoffYears: Record<TimeRange, number> = {
@@ -59,13 +59,14 @@ export const DashboardPage: React.FC = () => {
         return {
           ...pt,
           jalaliLabel: formatJalaliDate(pt.date),
-          totalCapHemmat: Number(rialToDisplayAmount(totalCapRial, unit).div(1e12).toFixed(1)),
+          // 1 همت = 1,000 میلیارد تومان = 10^13 ریال (مستقل از واحد نمایش)
+          totalCapHemmat: Number(rialToHemmat(totalCapRial).toFixed(1)),
           usdCapBillions: Number(usdCapBillions.toFixed(1)),
-          dailyValHemmat: Number(rialToDisplayAmount(pt.dailyValueRial, unit).div(1e12).toFixed(2)),
-          retailFlowBillions: Number(rialToDisplayAmount(pt.retailNetFlowRial, unit).div(1e9).toFixed(0)),
+          dailyValHemmat: Number(rialToHemmat(pt.dailyValueRial).toFixed(2)),
+          retailFlowHemmat: Number(rialToHemmat(pt.retailNetFlowRial).toFixed(2)),
         };
       });
-  }, [marketHistory, timeRange, usdBasis, unit]);
+  }, [marketHistory, timeRange, usdBasis]);
 
   const watchlist = data?.watchlist ?? [];
   const topOpportunities = useMemo(() => {
@@ -132,7 +133,7 @@ export const DashboardPage: React.FC = () => {
               ارزش کل بورس و فرابورس
             </div>
             <div className="mt-2 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap">
-              {formatMoney(marketOverview.totalMarketCapRial, unit, { compact: true, decimals })}
+              {formatMoney(marketOverview.totalMarketCapRial, unit, { compact: true })}
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
               <span className="whitespace-nowrap">بورس: {formatMoney(marketOverview.bourseCapRial, unit, { compact: true, includeUnit: false })}</span>
@@ -142,8 +143,13 @@ export const DashboardPage: React.FC = () => {
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              ارزش دلاری بازار (دلار آزاد)
+            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <span>ارزش دلاری بازار (دلار آزاد)</span>
+              <HelpTip
+                title="ارزش دلاری بازار سرمایه"
+                description="کل ارزش بازار سهام بر نرخ روز دلار تقسیم می‌شود تا اندازه واقعی بورس فارغ از تورم ریالی مقایسه شود."
+                directionHint="ارزش دلاری پایین‌تر نسبت به میانگین تاریخی می‌تواند نشانه ارزندگی کل بازار باشد."
+              />
             </div>
             <div className="mt-2 font-mono-num text-xl font-bold text-teal-700 dark:text-teal-400 whitespace-nowrap">
               {formatUsd(marketOverview.dollarizedFreeUsd)}
@@ -200,12 +206,19 @@ export const DashboardPage: React.FC = () => {
 
           <div className="mt-4 grid grid-cols-2 gap-4">
             <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">P/E تجمیعی کل بازار</div>
+              <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                <span>P/E تجمیعی کل بازار</span>
+                <HelpTip
+                  title="نسبت قیمت به سود کل بازار (Market P/E)"
+                  description="از تقسیم مجموع ارزش بازار کل شرکت‌ها بر مجموع سود خالص دوازده‌ماهه آن‌ها به دست می‌آید."
+                  directionHint="عدد پایین‌تر نسبت به میانگین ۵ و ۱۰ ساله نشان‌دهنده ارزندگی عمومی بورس است."
+                />
+              </div>
               <div className="mt-1 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-50">
                 {formatNumber(marketOverview.aggregatePE, 2)}
               </div>
               <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                مجموع ارزش بازار ÷ مجموع سود خالص
+                {marketOverview.peSourceNote || 'مجموع ارزش بازار ÷ مجموع سود خالص'}
               </div>
             </div>
 
@@ -248,24 +261,36 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Trading Status Indicators (7 cols) */}
-        <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+        {/* Trading Status Indicators + Per-Capita Power Graphic (7 cols) */}
+        <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              شاخص‌های وضعیت معاملات و عمق کلی بازار
+              شاخص‌های وضعیت معاملات، ارزش و جریان پول حقیقی
             </h3>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              {formatNumber(marketOverview.listedCompaniesCount, 0)} شرکت پذیرفته‌شده
-            </span>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span>{formatNumber(marketOverview.listedCompaniesCount, 0)} نماد تابلو</span>
+              {marketOverview.lastLiveSyncAt && (
+                <>
+                  <span>·</span>
+                  <span>آخرین همگام‌سازی: {formatJalaliDateTime(marketOverview.lastLiveSyncAt)}</span>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <div>
               <div className="text-xs text-slate-500 dark:text-slate-400">شاخص کل</div>
               <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
                 {formatNumber(marketOverview.tedpix, 0)}
               </div>
-              <div className="mt-0.5 font-mono-num text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              <div
+                className={`mt-0.5 font-mono-num text-xs font-semibold ${
+                  marketOverview.tedpixDailyChangePct >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
                 {formatPct(marketOverview.tedpixDailyChangePct, 2, true)}
               </div>
             </div>
@@ -275,13 +300,36 @@ export const DashboardPage: React.FC = () => {
               <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
                 {formatNumber(marketOverview.equalWeightedIndex, 0)}
               </div>
-              <div className="mt-0.5 font-mono-num text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              <div
+                className={`mt-0.5 font-mono-num text-xs font-semibold ${
+                  marketOverview.equalWeightedDailyChangePct >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
                 {formatPct(marketOverview.equalWeightedDailyChangePct, 2, true)}
               </div>
             </div>
 
             <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">ورود/خروج پول حقیقی</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">ارزش معاملات کل روز</div>
+              <div className="mt-1 font-mono-num text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                {formatMoney(marketOverview.dailyTradingValueRial, unit, { compact: true })}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                خرید حقیقی: {formatMoney(marketOverview.retailBuyValueRial, unit, { compact: true, includeUnit: false })}
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                <span>ورود/خروج پول حقیقی</span>
+                <HelpTip
+                  title="خالص ورود یا خروج پول حقیقی"
+                  description="اختلاف ارزش خرید و فروش معامله‌گران حقیقی در کل سهام و حق‌تقدم بازار بدون احتساب اوراق بدهی و صندوق‌های درآمد ثابت."
+                  directionHint="عدد مثبت یعنی حقیقی‌ها در حال خرید خالص از حقوقی‌ها بوده‌اند."
+                />
+              </div>
               <div
                 className={`mt-1 font-mono-num text-base sm:text-lg font-bold whitespace-nowrap ${
                   marketOverview.retailNetMoneyFlowRial >= 0
@@ -292,12 +340,80 @@ export const DashboardPage: React.FC = () => {
                 {formatMoney(marketOverview.retailNetMoneyFlowRial, unit, { compact: true })}
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                معاملات خرد: {formatMoney(marketOverview.retailTradingValueRial, unit, { compact: true, includeUnit: false })}
+                فروش حقیقی: {formatMoney(marketOverview.retailSellValueRial, unit, { compact: true, includeUnit: false })}
               </div>
             </div>
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 text-xs sm:grid-cols-4 dark:border-slate-800">
+          {/* Buyer vs Seller Per-Capita Power Graphic */}
+          {(() => {
+            const buyCap = marketOverview.retailBuyPerCapitaRial ?? 0;
+            const sellCap = marketOverview.retailSellPerCapitaRial ?? 0;
+            const sumCap = buyCap + sellCap;
+            const buySharePct = sumCap > 0 ? Math.max(10, Math.min(90, (buyCap / sumCap) * 100)) : 50;
+            const sellSharePct = 100 - buySharePct;
+            const ratio = marketOverview.buyerToSellerPowerRatio;
+            const buyersStronger = ratio !== null && ratio >= 1;
+            return (
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
+                    <span>ترازوی قدرت خریدار به فروشنده و سرانه معاملات حقیقی</span>
+                    <HelpTip
+                      title="سرانه خرید/فروش و قدرت خریدار"
+                      description="سرانه خرید یعنی به‌طور میانگین هر کد حقیقی خریدار چه مبلغی خرید کرده است. تقسیم سرانه خرید بر سرانه فروش، قدرت خریدار به فروشنده را می‌سازد."
+                      directionHint="نسبت بالای ۱ نشان می‌دهد در روز مورد بررسی دست خریدار قوی‌تر از فروشنده بوده است."
+                    />
+                  </div>
+                  <div
+                    className={`font-mono-num font-bold ${
+                      buyersStronger
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    قدرت خریدار به فروشنده: {ratio !== null ? formatNumber(ratio, 2) : 'ناموجود'}{' '}
+                    ({ratio !== null ? (buyersStronger ? 'غلبه خریدار' : 'غلبه فروشنده') : 'بدون داده'})
+                  </div>
+                </div>
+
+                <div className="mt-2.5 flex items-center justify-between gap-4 text-xs">
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">سرانه خرید حقیقی: </span>
+                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                      {marketOverview.retailBuyPerCapitaRial !== null
+                        ? formatMoney(marketOverview.retailBuyPerCapitaRial, unit, { compact: true })
+                        : 'ناموجود'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">سرانه فروش حقیقی: </span>
+                    <span className="font-mono-num font-bold text-rose-700 dark:text-rose-400">
+                      {marketOverview.retailSellPerCapitaRial !== null
+                        ? formatMoney(marketOverview.retailSellPerCapitaRial, unit, { compact: true })
+                        : 'ناموجود'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Bidirectional Tug-of-War Graphic */}
+                <div className="mt-2 flex h-3 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  <div
+                    className="h-full bg-emerald-600 dark:bg-emerald-500 transition-all"
+                    style={{ width: `${buySharePct.toFixed(1)}%` }}
+                    title={`قدرت خریدار (${formatPct(buySharePct, 0)})`}
+                  />
+                  <div
+                    className="h-full bg-rose-600 dark:bg-rose-500 transition-all"
+                    style={{ width: `${sellSharePct.toFixed(1)}%` }}
+                    title={`قدرت فروشنده (${formatPct(sellSharePct, 0)})`}
+                  />
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-3 text-xs sm:grid-cols-4 dark:border-slate-800">
             <div>
               <div className="text-slate-500 dark:text-slate-400">مثبت / منفی</div>
               <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
@@ -305,15 +421,24 @@ export const DashboardPage: React.FC = () => {
               </div>
             </div>
             <div>
-              <div className="text-slate-500 dark:text-slate-400">صف خرید / فروش</div>
+              <div className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                <span>صف خرید / فروش</span>
+                <HelpTip
+                  title="شمارش صف خرید و فروش سهام"
+                  description="نمادهای بازار اصلی سهام که در آستانه حداکثر یا حداقل قیمت مجاز روز قفل شده‌اند."
+                />
+              </div>
               <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
                 {formatNumber(marketOverview.buyQueuesCount, 0)} / {formatNumber(marketOverview.sellQueuesCount, 0)}
               </div>
             </div>
             <div>
-              <div className="text-slate-500 dark:text-slate-400">ارزش صف خرید</div>
+              <div className="text-slate-500 dark:text-slate-400">ارزش صف خرید / فروش</div>
               <div className="mt-1 font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
-                {formatMoney(marketOverview.buyQueuesValueRial, unit, { compact: true, includeUnit: false })}
+                {formatMoney(marketOverview.buyQueuesValueRial, unit, { compact: true, includeUnit: false })} /{' '}
+                <span className="text-rose-700 dark:text-rose-400">
+                  {formatMoney(marketOverview.sellQueuesValueRial, unit, { compact: true, includeUnit: false })}
+                </span>
               </div>
             </div>
             <div>
@@ -336,6 +461,8 @@ export const DashboardPage: React.FC = () => {
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               {chartMetric === 'MARKET_CAP_USD'
                 ? `مبنای نرخ ارز محاسبه ارزش دلاری: ${usdBasis === 'FREE' ? 'دلار آزاد' : 'حواله مرکز مبادله'}`
+                : chartMetric === 'MARKET_CAP_LOCAL' || chartMetric === 'TRADING_FLOW'
+                ? '۱ همت = ۱٬۰۰۰ میلیارد تومان (۱۰^۱۳ ریال)'
                 : `واحد نمایش مبالغ: ${unitLabelFa(unit)}`}
             </p>
           </div>
@@ -432,6 +559,7 @@ export const DashboardPage: React.FC = () => {
                   fill="#0f766e"
                   fillOpacity={0.14}
                   strokeWidth={2}
+                  isAnimationActive={false}
                 />
               </AreaChart>
             ) : chartMetric === 'MARKET_CAP_LOCAL' ? (
@@ -440,7 +568,7 @@ export const DashboardPage: React.FC = () => {
                 <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
                 <Tooltip
-                  formatter={(value) => [`${formatNumber(Number(value ?? 0), 1)} همت ${unitLabelFa(unit)}`, 'ارزش کل بازار']}
+                  formatter={(value) => [`${formatNumber(Number(value ?? 0), 1)} همت (هزار میلیارد تومان)`, 'ارزش کل بازار']}
                 />
                 <Area
                   type="monotone"
@@ -449,6 +577,7 @@ export const DashboardPage: React.FC = () => {
                   fill="#0284c7"
                   fillOpacity={0.14}
                   strokeWidth={2}
+                  isAnimationActive={false}
                 />
               </AreaChart>
             ) : chartMetric === 'MARKET_PE' ? (
@@ -457,8 +586,8 @@ export const DashboardPage: React.FC = () => {
                 <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
                 <Tooltip formatter={(val, name) => [formatNumber(Number(val ?? 0), 2), String(name ?? '')]} />
-                <Line type="monotone" dataKey="marketPE" name="P/E کل بازار" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 3 }} />
-                <Line type="monotone" dataKey="exLossPE" name="P/E بدون زیان‌ده" stroke="#d97706" strokeWidth={2} dot={{ r: 2 }} />
+                <Line type="monotone" dataKey="marketPE" name="P/E کل بازار" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 3 }} isAnimationActive={false} />
+                <Line type="monotone" dataKey="exLossPE" name="P/E بدون زیان‌ده" stroke="#d97706" strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
               </LineChart>
             ) : chartMetric === 'INDICES' ? (
               <LineChart data={filteredHistory}>
@@ -466,16 +595,16 @@ export const DashboardPage: React.FC = () => {
                 <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(Number(v), 0)} />
                 <Tooltip formatter={(val, name) => [formatNumber(Number(val ?? 0), 0), String(name ?? '')]} />
-                <Line type="monotone" dataKey="tedpix" name="شاخص کل" stroke="#0f766e" strokeWidth={2.5} />
-                <Line type="monotone" dataKey="equalWeighted" name="هم‌وزن" stroke="#6366f1" strokeWidth={2} />
+                <Line type="monotone" dataKey="tedpix" name="شاخص کل" stroke="#0f766e" strokeWidth={2.5} isAnimationActive={false} />
+                <Line type="monotone" dataKey="equalWeighted" name="هم‌وزن" stroke="#6366f1" strokeWidth={2} isAnimationActive={false} />
               </LineChart>
             ) : (
               <BarChart data={filteredHistory}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                 <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
-                <Tooltip formatter={(val, name) => [formatNumber(Number(val ?? 0), 2), String(name ?? '')]} />
-                <Bar dataKey="dailyValHemmat" name={`ارزش معاملات (همت ${unitLabelFa(unit)})`} fill="#0f766e" radius={[4, 4, 0, 0]} />
+                <Tooltip formatter={(val, name) => [`${formatNumber(Number(val ?? 0), 2)} همت`, String(name ?? '')]} />
+                <Bar dataKey="dailyValHemmat" name="ارزش معاملات (همت)" fill="#0f766e" radius={[4, 4, 0, 0]} isAnimationActive={false} />
               </BarChart>
             )}
           </ResponsiveContainer>
@@ -516,7 +645,7 @@ export const DashboardPage: React.FC = () => {
                   <th className="py-2.5 font-medium">امتیاز کیفیت</th>
                   <th className="py-2.5 font-medium">قیمت ({unitLabelFa(unit)})</th>
                   <th className="py-2.5 font-medium">ارزش ذاتی</th>
-                  <th className="py-2.5 font-medium">حاشیه امنیت</th>
+                  <th className="py-2.5 font-medium">حاشیه امنیت <HelpTip title="حاشیه امنیت (MOS)" description="درصد تخفیف قیمت فعلی نسبت به ارزش ذاتی برآوردی شرکت است." directionHint="حاشیه امنیت بالاتر از ۲۵٪ معمولاً محدوده ایمن‌تری برای ورود محسوب می‌شود." /></th>
                   <th className="py-2.5 font-medium">وضعیت چهارگانه</th>
                 </tr>
               </thead>

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { BellRing, Download, Plus, Star, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, BellRing, Download, Plus, Star, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { HelpTip } from '../components/HelpTip';
 import {
   displayAmountToRial,
   formatMoney,
@@ -11,6 +12,9 @@ import {
 } from '../domain/currency';
 import { formatJalaliDate } from '../domain/jalali';
 import { exportRowsToExcel, moneyExportValue } from '../utils/exporters';
+
+type WatchSortCol = 'SYMBOL' | 'QUALITY' | 'PRICE' | 'INTRINSIC' | 'THRESHOLD' | 'MOS';
+type PortSortCol = 'SYMBOL' | 'SHARES' | 'PRICE' | 'VALUE' | 'DIVIDENDS' | 'RETURN' | 'MOS' | 'DATE';
 
 export const PortfolioPage: React.FC = () => {
   const {
@@ -30,6 +34,8 @@ export const PortfolioPage: React.FC = () => {
   const [notes, setNotes] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [watchSort, setWatchSort] = useState<{ col: WatchSortCol; dir: 'asc' | 'desc' }>({ col: 'MOS', dir: 'desc' });
+  const [portSort, setPortSort] = useState<{ col: PortSortCol; dir: 'asc' | 'desc' }>({ col: 'VALUE', dir: 'desc' });
 
   const unit = data?.settings.currencyUnit ?? 'TOMAN';
   const analyzedCompanies = data?.analyzedCompanies ?? [];
@@ -41,13 +47,30 @@ export const PortfolioPage: React.FC = () => {
     return m;
   }, [analyzedCompanies]);
 
-  const watchlistItems = useMemo(
-    () => analyzedCompanies.filter((a) => watchlist.includes(a.company.id)),
-    [analyzedCompanies, watchlist]
-  );
+  const watchlistItems = useMemo(() => {
+    const items = analyzedCompanies.filter((a) => watchlist.includes(a.company.id));
+    const mul = watchSort.dir === 'asc' ? 1 : -1;
+    return [...items].sort((a, b) => {
+      switch (watchSort.col) {
+        case 'SYMBOL':
+          return mul * a.company.symbol.localeCompare(b.company.symbol, 'fa');
+        case 'QUALITY':
+          return mul * (a.quality.qualityScore - b.quality.qualityScore);
+        case 'PRICE':
+          return mul * (a.company.currentPriceRial - b.company.currentPriceRial);
+        case 'INTRINSIC':
+          return mul * ((a.valuation.primaryIntrinsicPerShareRial ?? 0) - (b.valuation.primaryIntrinsicPerShareRial ?? 0));
+        case 'THRESHOLD':
+          return mul * ((a.valuation.buyPriceThresholdRial ?? 0) - (b.valuation.buyPriceThresholdRial ?? 0));
+        case 'MOS':
+        default:
+          return mul * ((a.valuation.marginOfSafetyPct ?? -999) - (b.valuation.marginOfSafetyPct ?? -999));
+      }
+    });
+  }, [analyzedCompanies, watchlist, watchSort]);
 
   const enrichedPortfolio = useMemo(() => {
-    return portfolio.map((h) => {
+    const rows = portfolio.map((h) => {
       const analyzed = companyMap.get(h.companyId);
       const currentPriceRial = analyzed?.company.currentPriceRial ?? h.avgBuyPriceRial;
       const intrinsicRial = analyzed?.valuation.primaryIntrinsicPerShareRial ?? null;
@@ -69,7 +92,30 @@ export const PortfolioPage: React.FC = () => {
         totalReturnPct,
       };
     });
-  }, [portfolio, companyMap]);
+    const mul = portSort.dir === 'asc' ? 1 : -1;
+    rows.sort((a, b) => {
+      switch (portSort.col) {
+        case 'SYMBOL':
+          return mul * a.holding.symbol.localeCompare(b.holding.symbol, 'fa');
+        case 'SHARES':
+          return mul * (a.holding.shares - b.holding.shares);
+        case 'PRICE':
+          return mul * (a.currentPriceRial - b.currentPriceRial);
+        case 'DIVIDENDS':
+          return mul * (a.holding.receivedDividendsRial - b.holding.receivedDividendsRial);
+        case 'RETURN':
+          return mul * (a.totalReturnPct - b.totalReturnPct);
+        case 'MOS':
+          return mul * ((a.mosPct ?? -999) - (b.mosPct ?? -999));
+        case 'DATE':
+          return mul * a.holding.buyDate.localeCompare(b.holding.buyDate);
+        case 'VALUE':
+        default:
+          return mul * (a.marketValueRial - b.marketValueRial);
+      }
+    });
+    return rows;
+  }, [portfolio, companyMap, portSort]);
 
   const totals = useMemo(() => {
     const totalCost = enrichedPortfolio.reduce((s, r) => s + r.costBasisRial, 0);
@@ -213,7 +259,13 @@ export const PortfolioPage: React.FC = () => {
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">حاشیه امنیت وزنی پرتفوی</div>
+          <div className="flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span>حاشیه امنیت وزنی پرتفوی</span>
+            <HelpTip
+              title="حاشیه امنیت وزنی پرتفوی"
+              description="میانگین وزنی حاشیه امنیت سهم‌های موجود در سبد شما بر اساس ارزش روز هر سهم."
+            />
+          </div>
           <div className="mt-2 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
             {formatPct(totals.weightedMos, 1, true)}
           </div>
@@ -238,7 +290,7 @@ export const PortfolioPage: React.FC = () => {
               onClick={() => setActiveSection('settings')}
               className="rounded-lg border border-teal-700/30 bg-teal-50/70 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 dark:border-teal-500/40 dark:bg-teal-950/40 dark:text-teal-300"
             >
-              انتخاب سهم از ۷۷۳ نماد بورس
+              انتخاب سهم از {toPersianDigits(data.marketUniverse.length)} نماد بورس
             </button>
           </div>
         </div>
@@ -252,12 +304,41 @@ export const PortfolioPage: React.FC = () => {
             <table className="w-full text-right text-xs">
               <thead>
                 <tr className="border-b border-slate-100 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <th className="py-2.5 font-medium">نماد</th>
-                  <th className="py-2.5 font-medium">کیفیت / نقدشوندگی</th>
-                  <th className="py-2.5 font-medium">قیمت روز ({unitLabelFa(unit)})</th>
-                  <th className="py-2.5 font-medium">ارزش ذاتی</th>
-                  <th className="py-2.5 font-medium">سقف خرید با MOS</th>
-                  <th className="py-2.5 font-medium">حاشیه امنیت فعلی</th>
+                  {(
+                    [
+                      ['SYMBOL', 'نماد'],
+                      ['QUALITY', 'کیفیت / نقدشوندگی'],
+                      ['PRICE', `قیمت روز (${unitLabelFa(unit)})`],
+                      ['INTRINSIC', 'ارزش ذاتی'],
+                      ['THRESHOLD', 'سقف خرید با MOS'],
+                      ['MOS', 'حاشیه امنیت فعلی'],
+                    ] as [WatchSortCol, string][]
+                  ).map(([col, label]) => (
+                    <th key={col} className="py-2.5 font-medium">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWatchSort((prev) =>
+                            prev.col === col
+                              ? { col, dir: prev.dir === 'desc' ? 'asc' : 'desc' }
+                              : { col, dir: col === 'SYMBOL' ? 'asc' : 'desc' }
+                          )
+                        }
+                        className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200"
+                      >
+                        <span>{label}</span>
+                        {watchSort.col === col ? (
+                          watchSort.dir === 'desc' ? (
+                            <ArrowDown className="h-3 w-3 text-teal-700 dark:text-teal-400" />
+                          ) : (
+                            <ArrowUp className="h-3 w-3 text-teal-700 dark:text-teal-400" />
+                          )
+                        ) : (
+                          <ArrowUpDown className="h-3 w-3 opacity-45" />
+                        )}
+                      </button>
+                    </th>
+                  ))}
                   <th className="py-2.5 font-medium">وضعیت هشدار</th>
                   <th className="py-2.5 font-medium">عملیات</th>
                 </tr>
@@ -474,14 +555,43 @@ export const PortfolioPage: React.FC = () => {
               <table className="w-full text-right text-xs">
                 <thead>
                   <tr className="border-b border-slate-100 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                    <th className="py-2.5 font-medium">نماد</th>
-                    <th className="py-2.5 font-medium">تعداد سهم</th>
-                    <th className="py-2.5 font-medium">خرید / روز</th>
-                    <th className="py-2.5 font-medium">ارزش روز</th>
-                    <th className="py-2.5 font-medium">سود نقدی</th>
-                    <th className="py-2.5 font-medium">بازده کل</th>
-                    <th className="py-2.5 font-medium">حاشیه امنیت</th>
-                    <th className="py-2.5 font-medium">تاریخ خرید</th>
+                    {(
+                      [
+                        ['SYMBOL', 'نماد'],
+                        ['SHARES', 'تعداد سهم'],
+                        ['PRICE', 'خرید / روز'],
+                        ['VALUE', 'ارزش روز'],
+                        ['DIVIDENDS', 'سود نقدی'],
+                        ['RETURN', 'بازده کل'],
+                        ['MOS', 'حاشیه امنیت'],
+                        ['DATE', 'تاریخ خرید'],
+                      ] as [PortSortCol, string][]
+                    ).map(([col, label]) => (
+                      <th key={col} className="py-2.5 font-medium">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPortSort((prev) =>
+                              prev.col === col
+                                ? { col, dir: prev.dir === 'desc' ? 'asc' : 'desc' }
+                                : { col, dir: col === 'SYMBOL' ? 'asc' : 'desc' }
+                            )
+                          }
+                          className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200"
+                        >
+                          <span>{label}</span>
+                          {portSort.col === col ? (
+                            portSort.dir === 'desc' ? (
+                              <ArrowDown className="h-3 w-3 text-teal-700 dark:text-teal-400" />
+                            ) : (
+                              <ArrowUp className="h-3 w-3 text-teal-700 dark:text-teal-400" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="h-3 w-3 opacity-45" />
+                          )}
+                        </button>
+                      </th>
+                    ))}
                     <th className="py-2.5 font-medium">حذف</th>
                   </tr>
                 </thead>

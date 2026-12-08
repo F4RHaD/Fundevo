@@ -318,6 +318,18 @@ export function computeValuation(params: {
   void latestNi;
   void trailingEps;
 
+  // Relative P/E per-share value (Normalized Net Income * Peer Median P/E / Shares)
+  const peRelativePerShareRial =
+    inputs.normalizedNetIncomeRial > 0 && inputs.sharesOutstanding > 0 && inputs.peerMedianPE > 0
+      ? Math.max(0, Math.round((inputs.normalizedNetIncomeRial * inputs.peerMedianPE) / inputs.sharesOutstanding))
+      : null;
+
+  // Book Value / Asset Backing per share (NAV proxy for non-holding companies when NAV total isn't separately supplied)
+  const bookValuePerShareRial =
+    inputs.commonEquityRial > 0 && inputs.sharesOutstanding > 0
+      ? Math.round(inputs.commonEquityRial / inputs.sharesOutstanding)
+      : null;
+
   const isEconomicallyDistressed =
     (dcf.equityValueRial !== null && dcf.equityValueRial <= 0 && (primaryIntrinsicPerShareRial ?? 0) <= 0) ||
     (primaryIntrinsicPerShareRial !== null && primaryIntrinsicPerShareRial <= 0);
@@ -338,6 +350,8 @@ export function computeValuation(params: {
     terminalValueSharePct: dcf.terminalValueSharePct,
     ddmPerShareRial,
     navPerShareRial,
+    peRelativePerShareRial,
+    bookValuePerShareRial,
     priceToNav,
     sotpPerShareRial,
     primaryMethodUsed,

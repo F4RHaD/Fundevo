@@ -3,6 +3,7 @@ import type {
   AssetTimeSeries,
   DividendCalendarEvent,
   ExchangeRateRecord,
+  GoldMacroSnapshot,
   MarketHoliday,
   MarketStatusResult,
   MarketUniverseStock,
@@ -13,6 +14,8 @@ import type {
 export type NavSection =
   | 'dashboard'
   | 'fx'
+  | 'fx-sensitivity'
+  | 'gold-commodities'
   | 'assets'
   | 'screener'
   | 'company'
@@ -42,7 +45,12 @@ export interface MarketOverviewSnapshot {
   equalWeightedIndex: number;
   equalWeightedDailyChangePct: number;
   retailTradingValueRial: number;
+  retailBuyValueRial: number;
+  retailSellValueRial: number;
   retailNetMoneyFlowRial: number;
+  retailBuyPerCapitaRial: number | null;
+  retailSellPerCapitaRial: number | null;
+  buyerToSellerPowerRatio: number | null;
   positiveSymbolsCount: number;
   negativeSymbolsCount: number;
   buyQueuesCount: number;
@@ -51,6 +59,8 @@ export interface MarketOverviewSnapshot {
   sellQueuesValueRial: number;
   aboveMa50Pct: number;
   aboveMa200Pct: number;
+  peSourceNote?: string;
+  lastLiveSyncAt?: string | null;
 }
 
 export interface MarketHistoryPoint {
@@ -108,4 +118,5 @@ export interface BootstrapPayload {
   portfolio: PortfolioHolding[];
   screenerFilters: SavedScreenerFilter[];
   syncLogs: DataSyncLogEntry[];
+  goldMacro: GoldMacroSnapshot;
 }

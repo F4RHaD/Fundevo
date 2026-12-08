@@ -142,11 +142,8 @@ export function evaluateLiquidity(params: {
   }
   const hasOrderBookData = bidAskSpreadPct !== null;
 
-  // Hard Filters
+  // Hard Filters (NOTE: single-day trading halt is informational only and never disqualifies historical liquidity)
   const hardFilterFailures: string[] = [];
-  if (params.isCurrentlyHalted) {
-    hardFilterFailures.push('نماد در حال حاضر متوقف است');
-  }
   if (w20.length < 10 || eligible60.length < 15) {
     hardFilterFailures.push('سابقه معاملاتی کافی برای ارزیابی نقدشوندگی وجود ندارد');
   }

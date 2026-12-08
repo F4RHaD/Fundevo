@@ -3,10 +3,11 @@ import type {
   CompanyEntity,
   DailyTradePoint,
   ExchangeRateRecord,
+  GoldMacroSnapshot,
   IndustryType,
   MarketUniverseStock,
 } from '../../src/domain/types';
-import { db } from '../db';
+import { db, type LiveMarketSnapshot } from '../db';
 
 const TIMEOUT_MS = Number(process.env.DATA_ADAPTER_TIMEOUT_MS || 8500);
 
@@ -37,6 +38,13 @@ async function fetchWithRetry(
   }
   throw lastErr instanceof Error ? lastErr : new Error('خطای اتصال شبکه');
 }
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const TSETMC_HEADERS = {
+  Referer: 'https://tsetmc.com/',
+  Origin: 'https://tsetmc.com',
+};
 
 interface TablooLatestItem {
   symbol: string;
@@ -624,16 +632,22 @@ function mapSectorToIndustry(sectorNameFa: string): IndustryType {
   return 'MANUFACTURING';
 }
 
-export async function syncMarketUniverseFromTsetmc(): Promise<{ status: string; count: number }> {
+export async function syncMarketUniverseFromTsetmc(): Promise<{
+  status: string;
+  count: number;
+  allMarketBuyQueuesCount?: number;
+  allMarketSellQueuesCount?: number;
+  buyQueuesValueRial?: number;
+  sellQueuesValueRial?: number;
+}> {
   const mwUrl =
     'https://cdn.tsetmc.com/api/ClosingPrice/GetMarketWatch?market=0&industrialGroup=&paperTypes%5B0%5D=1&paperTypes%5B1%5D=2&showTraded=false&withBestLimits=true';
   const staticUrl = 'https://cdn.tsetmc.com/api/StaticData/GetStaticData';
 
   try {
-    const [mwRes, stRes] = await Promise.all([
-      fetchWithRetry(mwUrl, 1),
-      fetchWithRetry(staticUrl, 0).catch(() => ({ ok: false, text: '', status: 0 })),
-    ]);
+    const mwRes = await fetchWithRetry(mwUrl, 1, TSETMC_HEADERS);
+    await delay(160);
+    const stRes = await fetchWithRetry(staticUrl, 0, TSETMC_HEADERS).catch(() => ({ ok: false, text: '', status: 0 }));
 
     if (!mwRes.ok || !mwRes.text.trim().startsWith('{')) {
       throw new Error(`HTTP ${mwRes.status}`);
@@ -653,9 +667,49 @@ export async function syncMarketUniverseFromTsetmc(): Promise<{ status: string; 
 
     const now = new Date().toISOString();
     const stocks: MarketUniverseStock[] = [];
+    let allMarketBuyQueuesCount = 0;
+    let allMarketSellQueuesCount = 0;
+    let equityBuyQueuesValueRial = 0;
+    let equitySellQueuesValueRial = 0;
+
     for (const x of mwJson.marketwatch ?? []) {
       const yVal = Number(x.yVal);
+      const closePriceRial = Number(x.pcl || x.pdv || x.py || 0);
+      const lastPriceRial = Number(x.pdv || closePriceRial || 0);
+      const yesterdayPriceRial = Number(x.py || closePriceRial || 0);
+      const tradesCount = Number(x.ztt || 0);
+      const dailyVolume = Number(x.qtj || 0);
+      const pmn = Number(x.pmn || 0);
+      const pmx = Number(x.pmx || 0);
+
+      const blDs = Array.isArray(x.blDs)
+        ? (x.blDs as Array<{ pmd?: number; pmo?: number; qmd?: number; qmo?: number }>)
+        : [];
+      const topBook = blDs[0] ?? null;
+      const bidPriceRial = Number(topBook?.pmd || 0);
+      const askPriceRial = Number(topBook?.pmo || 0);
+      const bidQty = Number(topBook?.qmd || 0);
+      const askQty = Number(topBook?.qmo || 0);
+
+      // Detect locked buy/sell queues BEFORE halt check so full-day locked queues (zero matched trades) aren't hidden as HALTED
+      let queueStatus: MarketUniverseStock['queueStatus'] = 'NONE';
+      if (bidPriceRial > 0 && askPriceRial === 0 && pmx > 0 && bidPriceRial >= pmx * 0.995) {
+        queueStatus = 'BUY_QUEUE';
+        allMarketBuyQueuesCount++;
+      } else if (askPriceRial > 0 && bidPriceRial === 0 && pmn > 0 && askPriceRial <= pmn * 1.005) {
+        queueStatus = 'SELL_QUEUE';
+        allMarketSellQueuesCount++;
+      } else if (tradesCount === 0 && dailyVolume === 0) {
+        queueStatus = 'HALTED';
+      }
+
       if (![300, 303, 309, 313].includes(yVal) || !x.lva || !x.insCode) continue;
+
+      if (queueStatus === 'BUY_QUEUE') {
+        equityBuyQueuesValueRial += Math.round(bidPriceRial * bidQty);
+      } else if (queueStatus === 'SELL_QUEUE') {
+        equitySellQueuesValueRial += Math.round(askPriceRial * askQty);
+      }
 
       const symbol = normalizeFaText(x.lva);
       const nameFa = normalizeFaText(x.lvc);
@@ -666,40 +720,21 @@ export async function syncMarketUniverseFromTsetmc(): Promise<{ status: string; 
       const marketLabelFa =
         market === 'BOURSE' ? 'بورس' : market === 'BASE_FARABOURSE' ? 'پایه فرابورس' : 'فرابورس';
 
-      const closePriceRial = Number(x.pcl || x.pdv || x.py || 0);
-      const lastPriceRial = Number(x.pdv || closePriceRial || 0);
-      const yesterdayPriceRial = Number(x.py || closePriceRial || 0);
       const dailyChangePct =
         yesterdayPriceRial > 0
           ? Number((((closePriceRial - yesterdayPriceRial) / yesterdayPriceRial) * 100).toFixed(2))
           : 0;
       const sharesOutstanding = Number(x.ztd || 0);
       const marketCapRial = Math.round(closePriceRial * sharesOutstanding);
-      const dailyVolume = Number(x.qtj || 0);
       const dailyValueRial = Number(x.qtc || 0);
-      const tradesCount = Number(x.ztt || 0);
       const turnoverRatioPct =
         sharesOutstanding > 0 ? Number(((dailyVolume / sharesOutstanding) * 100).toFixed(3)) : 0;
 
-      const blDs = Array.isArray(x.blDs) ? (x.blDs as Array<{ pmd?: number; pmo?: number }>) : [];
-      const topBook = blDs[0] ?? null;
-      const bidPriceRial = Number(topBook?.pmd || 0);
-      const askPriceRial = Number(topBook?.pmo || 0);
       const mid = (bidPriceRial + askPriceRial) / 2;
       const bidAskSpreadPct =
         bidPriceRial > 0 && askPriceRial > 0 && askPriceRial >= bidPriceRial && mid > 0
           ? Number((((askPriceRial - bidPriceRial) / mid) * 100).toFixed(2))
           : null;
-
-      let queueStatus: MarketUniverseStock['queueStatus'] = 'NONE';
-      const pmn = Number(x.pmn || 0);
-      const pmx = Number(x.pmx || 0);
-      if (tradesCount === 0 && dailyVolume === 0) queueStatus = 'HALTED';
-      else if (bidPriceRial > 0 && askPriceRial === 0 && pmx > 0 && bidPriceRial >= pmx * 0.995) {
-        queueStatus = 'BUY_QUEUE';
-      } else if (askPriceRial > 0 && bidPriceRial === 0 && pmn > 0 && askPriceRial <= pmn * 1.005) {
-        queueStatus = 'SELL_QUEUE';
-      }
 
       const epsNum = x.eps !== null && x.eps !== undefined && x.eps !== '' ? Number(x.eps) : null;
       const peNum = x.pe !== null && x.pe !== undefined && x.pe !== '' ? Number(x.pe) : null;
@@ -754,7 +789,14 @@ export async function syncMarketUniverseFromTsetmc(): Promise<{ status: string; 
         recordsAffected: stocks.length,
       });
     }
-    return { status: 'SUCCESS', count: stocks.length };
+    return {
+      status: 'SUCCESS',
+      count: stocks.length,
+      allMarketBuyQueuesCount,
+      allMarketSellQueuesCount,
+      buyQueuesValueRial: equityBuyQueuesValueRial,
+      sellQueuesValueRial: equitySellQueuesValueRial,
+    };
   } catch (err) {
     db.logSync({
       sourceName: 'TSETMC (فهرست کل بورس)',
@@ -764,6 +806,300 @@ export async function syncMarketUniverseFromTsetmc(): Promise<{ status: string; 
     });
     return { status: 'FALLBACK_OFFLINE', count: 0 };
   }
+}
+
+export async function syncTsetmcLiveOverviewAndClientType(queueMetrics?: {
+  buyQueuesValueRial?: number;
+  sellQueuesValueRial?: number;
+}): Promise<LiveMarketSnapshot | null> {
+  try {
+    const ov1Res = await fetchWithRetry('https://cdn.tsetmc.com/api/MarketData/GetMarketOverview/1', 1, TSETMC_HEADERS);
+    await delay(160);
+    const ov2Res = await fetchWithRetry('https://cdn.tsetmc.com/api/MarketData/GetMarketOverview/2', 1, TSETMC_HEADERS);
+    await delay(160);
+    const ctRes = await fetchWithRetry('https://cdn.tsetmc.com/api/ClientType/GetClientTypeAll', 1, TSETMC_HEADERS);
+
+    const ov1 = ov1Res.ok && ov1Res.text.trim().startsWith('{')
+      ? (JSON.parse(ov1Res.text) as { marketOverview?: Record<string, number> }).marketOverview
+      : undefined;
+    const ov2 = ov2Res.ok && ov2Res.text.trim().startsWith('{')
+      ? (JSON.parse(ov2Res.text) as { marketOverview?: Record<string, number> }).marketOverview
+      : undefined;
+
+    const universe = db.getMarketUniverse();
+    const uniMap = new Map(universe.map((s) => [s.insCode, s]));
+
+    let retailBuyValueRial = 0;
+    let retailSellValueRial = 0;
+    let retailBuyCount = 0;
+    let retailSellCount = 0;
+
+    if (ctRes.ok && ctRes.text.trim().startsWith('{')) {
+      const ctJson = JSON.parse(ctRes.text) as {
+        clientTypeAllDto?: Array<{
+          insCode?: number | string;
+          buy_I_Volume?: number;
+          sell_I_Volume?: number;
+          buy_CountI?: number;
+          sell_CountI?: number;
+        }>;
+      };
+      for (const row of ctJson.clientTypeAllDto ?? []) {
+        const ins = String(row.insCode ?? '');
+        const eq = uniMap.get(ins);
+        if (!eq) continue; // Compute equity universe (300/303/309/313) excluding debt/ETF
+        const price = eq.lastPriceRial || eq.closePriceRial;
+        if (price <= 0) continue;
+        retailBuyValueRial += Math.round((row.buy_I_Volume || 0) * price);
+        retailSellValueRial += Math.round((row.sell_I_Volume || 0) * price);
+        retailBuyCount += Number(row.buy_CountI || 0);
+        retailSellCount += Number(row.sell_CountI || 0);
+      }
+    }
+
+    // Fallback to previous snapshot values if ClientType temporarily failed
+    const prevLive = db.getLiveMarketSnapshot();
+    const netRetailFlow =
+      retailBuyValueRial > 0 || retailSellValueRial > 0
+        ? retailBuyValueRial - retailSellValueRial
+        : prevLive?.retailNetMoneyFlowRial ?? 0;
+    const finalBuyVal = retailBuyValueRial > 0 ? retailBuyValueRial : prevLive?.retailBuyValueRial ?? 0;
+    const finalSellVal = retailSellValueRial > 0 ? retailSellValueRial : prevLive?.retailSellValueRial ?? 0;
+    const finalBuyCnt = retailBuyCount > 0 ? retailBuyCount : prevLive?.retailBuyCount ?? 0;
+    const finalSellCnt = retailSellCount > 0 ? retailSellCount : prevLive?.retailSellCount ?? 0;
+
+    const retailBuyPerCapitaRial = finalBuyCnt > 0 ? Math.round(finalBuyVal / finalBuyCnt) : null;
+    const retailSellPerCapitaRial = finalSellCnt > 0 ? Math.round(finalSellVal / finalSellCnt) : null;
+    const buyerToSellerPowerRatio =
+      retailBuyPerCapitaRial && retailSellPerCapitaRial && retailSellPerCapitaRial > 0
+        ? Number((retailBuyPerCapitaRial / retailSellPerCapitaRial).toFixed(2))
+        : null;
+
+    // Live Cap-Weighted P/E and Ex-Loss Cap-Weighted P/E directly from MarketWatch universe (Sum(Cap) / Sum(EPS*Shares))
+    let totalCapForPE = 0;
+    let totalNiForPE = 0;
+    let profCapForPE = 0;
+    let profNiForPE = 0;
+    let buyQueuesCount = 0;
+    let sellQueuesCount = 0;
+    for (const s of universe) {
+      if (s.queueStatus === 'BUY_QUEUE') buyQueuesCount++;
+      if (s.queueStatus === 'SELL_QUEUE') sellQueuesCount++;
+      if (s.eps !== null && s.sharesOutstanding > 0 && s.marketCapRial > 0) {
+        const netInc = s.eps * s.sharesOutstanding;
+        totalCapForPE += s.marketCapRial;
+        totalNiForPE += netInc;
+        if (netInc > 0) {
+          profCapForPE += s.marketCapRial;
+          profNiForPE += netInc;
+        }
+      }
+    }
+    const capWeightedPE = totalNiForPE > 0 ? Number((totalCapForPE / totalNiForPE).toFixed(2)) : prevLive?.capWeightedPE ?? null;
+    const exLossCapWeightedPE = profNiForPE > 0 ? Number((profCapForPE / profNiForPE).toFixed(2)) : prevLive?.exLossCapWeightedPE ?? null;
+
+    const bourseCapRial = Number(ov1?.marketValue || prevLive?.bourseCapRial || 0);
+    const farabourseCapRial =
+      Number(ov2?.marketValue || 0) + Number(ov2?.marketValueBase || 0) || prevLive?.farabourseCapRial || 0;
+    const dailyTradingValueRial =
+      Number(ov1?.marketActivityQTotCap || 0) + Number(ov2?.marketActivityQTotCap || 0) ||
+      prevLive?.dailyTradingValueRial ||
+      0;
+
+    const tedpix = Number(ov1?.indexLastValue || prevLive?.tedpix || 0);
+    const tedpixChange = Number(ov1?.indexChange || 0);
+    const tedpixPrev = tedpix - tedpixChange;
+    const tedpixDailyChangePct =
+      ov1?.indexLastValue && tedpixPrev > 0
+        ? Number(((tedpixChange / tedpixPrev) * 100).toFixed(2))
+        : prevLive?.tedpixDailyChangePct ?? 0;
+
+    const equalWeightedIndex = Number(ov1?.indexEqualWeightedLastValue || prevLive?.equalWeightedIndex || 0);
+    const ewChange = Number(ov1?.indexEqualWeightedChange || 0);
+    const ewPrev = equalWeightedIndex - ewChange;
+    const equalWeightedDailyChangePct =
+      ov1?.indexEqualWeightedLastValue && ewPrev > 0
+        ? Number(((ewChange / ewPrev) * 100).toFixed(2))
+        : prevLive?.equalWeightedDailyChangePct ?? 0;
+
+    const snapshot: LiveMarketSnapshot = {
+      updatedAt: new Date().toISOString(),
+      bourseCapRial,
+      farabourseCapRial,
+      dailyTradingValueRial,
+      tedpix,
+      tedpixDailyChangePct,
+      equalWeightedIndex,
+      equalWeightedDailyChangePct,
+      retailBuyValueRial: finalBuyVal,
+      retailSellValueRial: finalSellVal,
+      retailNetMoneyFlowRial: netRetailFlow,
+      retailBuyCount: finalBuyCnt,
+      retailSellCount: finalSellCnt,
+      retailBuyPerCapitaRial,
+      retailSellPerCapitaRial,
+      buyerToSellerPowerRatio,
+      capWeightedPE,
+      exLossCapWeightedPE,
+      buyQueuesCount,
+      sellQueuesCount,
+      buyQueuesValueRial: queueMetrics?.buyQueuesValueRial ?? prevLive?.buyQueuesValueRial ?? 0,
+      sellQueuesValueRial: queueMetrics?.sellQueuesValueRial ?? prevLive?.sellQueuesValueRial ?? 0,
+      peSourceNote:
+        'محاسبه مستقیم از مجموع ارزش بازار تقسیم بر مجموع سود خالص (TTM EPS × تعداد سهام) تمام نمادهای دارای EPS معتبر در TSETMC (بدون زیان‌ده‌ها: Ex-Loss P/E).',
+    };
+
+    db.saveLiveMarketSnapshot(snapshot);
+
+    // Keep latest asset index series synced with live TSETMC overview
+    const today = new Date().toISOString().slice(0, 10);
+    const seriesList = db.getAssetSeries();
+    const tedSeries = seriesList.find((s) => s.id === 'tedpix');
+    if (tedSeries && tedpix > 1_000_000) {
+      db.upsertAssetSeries(mergeSeriesPoints(tedSeries, [{ date: today, value: Math.round(tedpix) }]));
+    }
+    const ewSeries = seriesList.find((s) => s.id === 'equal_weighted');
+    if (ewSeries && equalWeightedIndex > 500_000) {
+      db.upsertAssetSeries(mergeSeriesPoints(ewSeries, [{ date: today, value: Math.round(equalWeightedIndex) }]));
+    }
+
+    db.logSync({
+      sourceName: 'TSETMC (نمای کلی و حقیقی/حقوقی)',
+      status: 'SUCCESS',
+      message: 'شاخص کل، ارزش معاملات روز، P/E وزنی بازار و سرانه خرید/فروش حقیقی به‌روزرسانی شد',
+      recordsAffected: universe.length,
+    });
+
+    return snapshot;
+  } catch (err) {
+    db.logSync({
+      sourceName: 'TSETMC (نمای کلی و حقیقی/حقوقی)',
+      status: 'FALLBACK_OFFLINE',
+      message: `خطا در دریافت نمای کلی یا حقیقی/حقوقی (${err instanceof Error ? err.message : 'Timeout'})`,
+      recordsAffected: 0,
+    });
+    return null;
+  }
+}
+
+async function fetchYahooQuote(symbol: string): Promise<{ price: number; changePct: number | null } | null> {
+  try {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d`;
+    const res = await fetchWithRetry(url, 0, {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    });
+    if (!res.ok || !res.text.trim().startsWith('{')) return null;
+    const json = JSON.parse(res.text) as {
+      chart?: {
+        result?: Array<{
+          meta?: { regularMarketPrice?: number; chartPreviousClose?: number; previousClose?: number };
+        }>;
+      };
+    };
+    const meta = json.chart?.result?.[0]?.meta;
+    const price = Number(meta?.regularMarketPrice ?? 0);
+    const prev = Number(meta?.previousClose ?? meta?.chartPreviousClose ?? 0);
+    if (!Number.isFinite(price) || price <= 0) return null;
+    const changePct = prev > 0 ? Number((((price - prev) / prev) * 100).toFixed(2)) : null;
+    return { price: Number(price.toFixed(2)), changePct };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchFredSeries(seriesId: string): Promise<{ latest: number; twelveMonthsAgo: number | null } | null> {
+  try {
+    const url = `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(seriesId)}`;
+    const res = await fetchWithRetry(url, 0);
+    if (!res.ok || res.text.trim().startsWith('<')) return null;
+    const lines = res.text.trim().split(/\r?\n/);
+    const vals: number[] = [];
+    for (let i = 1; i < lines.length; i++) {
+      const parts = lines[i].split(',');
+      const v = Number(parts[1]);
+      if (parts.length >= 2 && parts[1] !== '.' && Number.isFinite(v)) {
+        vals.push(v);
+      }
+    }
+    if (vals.length === 0) return null;
+    const latest = vals[vals.length - 1];
+    const twelveMonthsAgo = vals.length >= 13 ? vals[vals.length - 13] : null;
+    return { latest, twelveMonthsAgo };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncIranInflationAdapter(): Promise<number | null> {
+  try {
+    const url = 'https://api.worldbank.org/v2/country/IRN/indicator/FP.CPI.TOTL.ZG?format=json&per_page=5';
+    const res = await fetchWithRetry(url, 0);
+    if (!res.ok || !res.text.trim().startsWith('[')) return null;
+    const parsed = JSON.parse(res.text) as [unknown, Array<{ date?: string; value?: number | null }>];
+    const rows = Array.isArray(parsed) && Array.isArray(parsed[1]) ? parsed[1] : [];
+    const latestValid = rows.find((r) => typeof r.value === 'number' && Number.isFinite(r.value));
+    if (latestValid && typeof latestValid.value === 'number') {
+      return Number(latestValid.value.toFixed(1));
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncGoldMacroAdapters(): Promise<GoldMacroSnapshot> {
+  const prev = db.getGoldMacroSnapshot();
+  const [goldQ, silverQ, copperQ, dxyQ, dgs10, dfii10, fedfunds, cpi, iranInf] = await Promise.all([
+    fetchYahooQuote('GC=F'),
+    fetchYahooQuote('SI=F'),
+    fetchYahooQuote('HG=F'),
+    fetchYahooQuote('DX-Y.NYB'),
+    fetchFredSeries('DGS10'),
+    fetchFredSeries('DFII10'),
+    fetchFredSeries('FEDFUNDS'),
+    fetchFredSeries('CPIAUCSL'),
+    syncIranInflationAdapter(),
+  ]);
+
+  const usCpiYoYPct =
+    cpi && cpi.twelveMonthsAgo && cpi.twelveMonthsAgo > 0
+      ? Number((((cpi.latest / cpi.twelveMonthsAgo) - 1) * 100).toFixed(2))
+      : prev.usCpiYoYPct;
+
+  const next: GoldMacroSnapshot = {
+    updatedAt: new Date().toISOString(),
+    goldUsdPerOz: goldQ?.price ?? prev.goldUsdPerOz,
+    goldChangePct: goldQ?.changePct ?? prev.goldChangePct,
+    silverUsdPerOz: silverQ?.price ?? prev.silverUsdPerOz,
+    silverChangePct: silverQ?.changePct ?? prev.silverChangePct,
+    copperUsdPerLb: copperQ?.price ?? prev.copperUsdPerLb,
+    copperChangePct: copperQ?.changePct ?? prev.copperChangePct,
+    dxyIndex: dxyQ?.price ?? prev.dxyIndex,
+    dxyChangePct: dxyQ?.changePct ?? prev.dxyChangePct,
+    us10yYieldPct: dgs10 ? Number(dgs10.latest.toFixed(2)) : prev.us10yYieldPct,
+    usFedFundsPct: fedfunds ? Number(fedfunds.latest.toFixed(2)) : prev.usFedFundsPct,
+    usCpiYoYPct,
+    us10yRealRatePct: dfii10 ? Number(dfii10.latest.toFixed(2)) : prev.us10yRealRatePct,
+    goldEtfFlowBillionUsd: prev.goldEtfFlowBillionUsd,
+    centralBankDemandTonnesAnnual: prev.centralBankDemandTonnesAnnual,
+    iranInflationYoYPct: iranInf ?? prev.iranInflationYoYPct,
+    sources: {
+      commodities: goldQ ? 'Yahoo Finance (GC=F / SI=F / HG=F / DX-Y.NYB)' : prev.sources.commodities,
+      macro: dfii10 ? 'FRED Federal Reserve St. Louis (DGS10 / DFII10 / FEDFUNDS / CPIAUCSL)' : prev.sources.macro,
+      iranCpi: iranInf ? 'World Bank API (IRN FP.CPI.TOTL.ZG)' : prev.sources.iranCpi,
+    },
+  };
+
+  db.saveGoldMacroSnapshot(next);
+  if (goldQ || dfii10 || iranInf) {
+    db.logSync({
+      sourceName: 'کامودیتی‌ها و اقتصاد کلان جهانی (Yahoo + FRED + World Bank)',
+      status: 'SUCCESS',
+      message: `اونس طلا، نقره، مس، شاخص دلار (DXY)، نرخ واقعی آمریکا و تورم ایران به‌روز شدند`,
+      recordsAffected: 6,
+    });
+  }
+  return next;
 }
 
 export async function provisionCompanyFromUniverse(
@@ -1092,8 +1428,12 @@ export async function syncMarketDataAdapters(): Promise<{
   const codalUrl = `${process.env.CODAL_SEARCH_URL || 'https://search.codal.ir/api/search/v2/q'}?PageNumber=1`;
   let codalStatus = 'FALLBACK_OFFLINE';
 
-  const [uniResult, codalResult, benchmarkStatus] = await Promise.all([
-    syncMarketUniverseFromTsetmc(),
+  const uniResult = await syncMarketUniverseFromTsetmc();
+  const [liveOverview, codalResult, benchmarkStatus] = await Promise.all([
+    syncTsetmcLiveOverviewAndClientType({
+      buyQueuesValueRial: uniResult.buyQueuesValueRial,
+      sellQueuesValueRial: uniResult.sellQueuesValueRial,
+    }),
     fetchWithRetry(codalUrl, 0)
       .then((r) => {
         db.storeRawPayload('Codal', codalUrl, r.text);
@@ -1115,8 +1455,10 @@ export async function syncMarketDataAdapters(): Promise<{
         return 'FALLBACK_OFFLINE';
       }),
     syncAssetBenchmarks(),
+    syncGoldMacroAdapters(),
   ]);
 
+  void liveOverview;
   codalStatus = codalResult;
 
   return {

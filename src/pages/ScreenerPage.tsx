@@ -10,24 +10,57 @@ import {
   YAxis,
   ZAxis,
 } from 'recharts';
-import { BookmarkPlus, Calculator, Download, SlidersHorizontal, Star } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  BookmarkPlus,
+  Briefcase,
+  Calculator,
+  Cpu,
+  Download,
+  Droplets,
+  Factory,
+  Flame,
+  Landmark,
+  Layers,
+  Pickaxe,
+  Shield,
+  SlidersHorizontal,
+  Star,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { HelpTip } from '../components/HelpTip';
 import { formatMoney, formatNumber, formatPct, toPersianDigits, unitLabelFa } from '../domain/currency';
 import type { IndustryType, QuadrantCategory } from '../domain/types';
 import { exportRowsToExcel, moneyExportValue } from '../utils/exporters';
 
-const INDUSTRY_OPTIONS: { value: 'ALL' | IndustryType; label: string }[] = [
-  { value: 'ALL', label: 'همه صنایع' },
-  { value: 'METALS', label: 'فلزات اساسی' },
-  { value: 'PETROCHEMICAL', label: 'پتروشیمی' },
-  { value: 'REFINING', label: 'پالایشی' },
-  { value: 'MINING', label: 'معدنی' },
-  { value: 'BANK', label: 'بانک' },
-  { value: 'INSURANCE', label: 'بیمه' },
-  { value: 'HOLDING', label: 'هلدینگ و سرمایه‌گذاری' },
-  { value: 'MANUFACTURING', label: 'تولیدی و صنعتی' },
-  { value: 'SERVICES', label: 'خدمات و فناوری' },
+const INDUSTRY_OPTIONS: {
+  value: 'ALL' | IndustryType;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { value: 'ALL', label: 'همه صنایع', icon: Layers },
+  { value: 'METALS', label: 'فلزات اساسی', icon: Factory },
+  { value: 'PETROCHEMICAL', label: 'پتروشیمی', icon: Flame },
+  { value: 'REFINING', label: 'پالایشی', icon: Droplets },
+  { value: 'MINING', label: 'معدنی', icon: Pickaxe },
+  { value: 'BANK', label: 'بانک', icon: Landmark },
+  { value: 'INSURANCE', label: 'بیمه', icon: Shield },
+  { value: 'HOLDING', label: 'هلدینگ', icon: Briefcase },
+  { value: 'MANUFACTURING', label: 'تولیدی', icon: Factory },
+  { value: 'SERVICES', label: 'خدمات و فناوری', icon: Cpu },
 ];
+
+type ScreenerSortField =
+  | 'SYMBOL'
+  | 'LIQUIDITY'
+  | 'QUALITY'
+  | 'ROIC_ROE'
+  | 'PE'
+  | 'PRICE'
+  | 'INTRINSIC'
+  | 'MOS';
 
 const QUADRANT_OPTIONS: { value: 'ALL' | QuadrantCategory; label: string }[] = [
   { value: 'ALL', label: 'همه دسته‌ها' },
@@ -44,9 +77,22 @@ export const ScreenerPage: React.FC = () => {
   const [scope, setScope] = useState<'WATCHLIST' | 'ALL_MODELS'>('WATCHLIST');
   const [industry, setIndustry] = useState<'ALL' | IndustryType>('ALL');
   const [quadrant, setQuadrant] = useState<'ALL' | QuadrantCategory>('ALL');
+  // Stage 2 quality/MOS filters
   const [minQuality, setMinQuality] = useState<number>(0);
   const [minMos, setMinMos] = useState<number>(-100);
+  // Stage 1 fundamental growth & balance-sheet filters
+  const [minRevGrowth3y, setMinRevGrowth3y] = useState<number>(-100);
+  const [minOpIncomeGrowth3y, setMinOpIncomeGrowth3y] = useState<number>(-100);
+  const [minNetIncomeGrowth3y, setMinNetIncomeGrowth3y] = useState<number>(-100);
+  const [minEpsGrowth3y, setMinEpsGrowth3y] = useState<number>(-100);
+  const [requirePositiveCfoGrowth, setRequirePositiveCfoGrowth] = useState(false);
+  const [requireStableMargin, setRequireStableMargin] = useState(false);
+  const [requireReducingDebt, setRequireReducingDebt] = useState(false);
+  const [requireCleanReceivables, setRequireCleanReceivables] = useState(false);
   const [filterNameInput, setFilterNameInput] = useState('');
+
+  const [sortField, setSortField] = useState<ScreenerSortField>('MOS');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
   const unit = data?.settings.currencyUnit ?? 'TOMAN';
   const analyzedCompanies = data?.analyzedCompanies ?? [];
@@ -66,15 +112,85 @@ export const ScreenerPage: React.FC = () => {
     return analyzedCompanies;
   }, [scope, watchlistCompanies, analyzedCompanies]);
 
+  const toggleSort = (field: ScreenerSortField) => {
+    if (sortField === field) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortField(field);
+      setSortDir(field === 'SYMBOL' ? 'asc' : 'desc');
+    }
+  };
+
+  const renderSortIcon = (field: ScreenerSortField) => {
+    if (sortField !== field) return <ArrowUpDown className="h-3 w-3 opacity-45" />;
+    return sortDir === 'desc' ? (
+      <ArrowDown className="h-3 w-3 text-teal-700 dark:text-teal-400" />
+    ) : (
+      <ArrowUp className="h-3 w-3 text-teal-700 dark:text-teal-400" />
+    );
+  };
+
   const filteredList = useMemo(() => {
-    return effectiveScopeList.filter((a) => {
+    const items = effectiveScopeList.filter((a) => {
       if (industry !== 'ALL' && a.company.industry !== industry) return false;
       if (quadrant !== 'ALL' && a.quadrant !== quadrant) return false;
       if (a.quality.qualityScore < minQuality) return false;
-      if ((a.valuation.marginOfSafetyPct ?? -999) < minMos) return false;
+      if (minMos > -100 && (a.valuation.marginOfSafetyPct ?? -999) < minMos) return false;
+      if (minRevGrowth3y > -100 && (a.ratios.revenueCagr3yPct ?? -999) < minRevGrowth3y) return false;
+      if (minOpIncomeGrowth3y > -100 && (a.ratios.operatingIncomeCagr3yPct ?? -999) < minOpIncomeGrowth3y) {
+        return false;
+      }
+      if (minNetIncomeGrowth3y > -100 && (a.ratios.netIncomeCagr3yPct ?? -999) < minNetIncomeGrowth3y) {
+        return false;
+      }
+      if (minEpsGrowth3y > -100 && (a.ratios.epsGrowth3yPct ?? -999) < minEpsGrowth3y) return false;
+      if (requirePositiveCfoGrowth && (a.ratios.cfoGrowth3yPct ?? -999) <= 0) return false;
+      if (requireStableMargin && (a.ratios.netMarginDeltaPct ?? -999) < -1) return false;
+      if (requireReducingDebt && (a.ratios.debtRatioDeltaPct ?? 999) > 0) return false;
+      if (requireCleanReceivables && a.company.auditReport.doubtfulReceivablesFlag) return false;
       return true;
     });
-  }, [effectiveScopeList, industry, quadrant, minQuality, minMos]);
+
+    items.sort((a, b) => {
+      const mul = sortDir === 'asc' ? 1 : -1;
+      switch (sortField) {
+        case 'SYMBOL':
+          return mul * a.company.symbol.localeCompare(b.company.symbol, 'fa');
+        case 'LIQUIDITY':
+          return mul * (a.liquidity.score - b.liquidity.score);
+        case 'QUALITY':
+          return mul * (a.quality.qualityScore - b.quality.qualityScore);
+        case 'ROIC_ROE':
+          return mul * ((a.ratios.roicPct ?? a.ratios.roePct ?? -999) - (b.ratios.roicPct ?? b.ratios.roePct ?? -999));
+        case 'PE':
+          return mul * ((a.valuation.normalizedPE ?? 9999) - (b.valuation.normalizedPE ?? 9999));
+        case 'PRICE':
+          return mul * (a.company.currentPriceRial - b.company.currentPriceRial);
+        case 'INTRINSIC':
+          return mul * ((a.valuation.primaryIntrinsicPerShareRial ?? 0) - (b.valuation.primaryIntrinsicPerShareRial ?? 0));
+        case 'MOS':
+        default:
+          return mul * ((a.valuation.marginOfSafetyPct ?? -999) - (b.valuation.marginOfSafetyPct ?? -999));
+      }
+    });
+    return items;
+  }, [
+    effectiveScopeList,
+    industry,
+    quadrant,
+    minQuality,
+    minMos,
+    minRevGrowth3y,
+    minOpIncomeGrowth3y,
+    minNetIncomeGrowth3y,
+    minEpsGrowth3y,
+    requirePositiveCfoGrowth,
+    requireStableMargin,
+    requireReducingDebt,
+    requireCleanReceivables,
+    sortField,
+    sortDir,
+  ]);
 
   const scatterData = useMemo(() => {
     return filteredList.map((a) => ({
@@ -258,81 +374,201 @@ export const ScreenerPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Filters + Saved Presets */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 space-y-3">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <select
-            value={industry}
-            onChange={(e) => setIndustry(e.target.value as 'ALL' | IndustryType)}
-            aria-label="فیلتر صنعت"
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-          >
-            {INDUSTRY_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
+      {/* Clickable Industry Icons + 2-Stage Filters */}
+      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 space-y-4">
+        <div>
+          <div className="mb-2 text-xs font-bold text-slate-700 dark:text-slate-300">
+            انتخاب صنعت با آیکن:
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {INDUSTRY_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const active = industry === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setIndustry(opt.value)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    active
+                      ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-          <select
-            value={quadrant}
-            onChange={(e) => setQuadrant(e.target.value as 'ALL' | QuadrantCategory)}
-            aria-label="فیلتر دسته‌بندی چهارگانه"
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-          >
-            {QUADRANT_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex items-center gap-2 text-xs">
-            <label htmlFor="min-quality" className="whitespace-nowrap text-slate-500 dark:text-slate-400">
-              حداقل کیفیت:
-            </label>
-            <input
-              id="min-quality"
-              type="number"
-              min="0"
-              max="100"
-              value={minQuality}
-              onChange={(e) => setMinQuality(Number(e.target.value) || 0)}
-              className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+        {/* Stage 1 Fundamental & Growth Filters */}
+        <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/40 space-y-3">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
+            <span>مرحله ۱: فیلتر بنیادی و رشد (۳ ساله)</span>
+            <HelpTip
+              title="فیلترهای بنیادی مرحله اول"
+              description="شرکت‌هایی که رشد اسمی فروش، سود عملیاتی، سود خالص و سود هر سهم (EPS) مناسبی دارند و هم‌زمان جریان نقد عملیاتی رو به رشد و بدهی کاهشی دارند غربال می‌شوند."
             />
           </div>
-
-          <div className="flex items-center gap-2 text-xs">
-            <label htmlFor="min-mos" className="whitespace-nowrap text-slate-500 dark:text-slate-400">
-              حداقل MOS٪:
-            </label>
-            <input
-              id="min-mos"
-              type="number"
-              min="-100"
-              max="100"
-              value={minMos}
-              onChange={(e) => setMinMos(Number(e.target.value) || -100)}
-              className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
-            />
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+            <div>
+              <label htmlFor="s1-rev" className="block text-[11px] text-slate-600 dark:text-slate-400">
+                حداقل رشد ۳ ساله فروش (٪)
+              </label>
+              <input
+                id="s1-rev"
+                type="number"
+                value={minRevGrowth3y}
+                onChange={(e) => setMinRevGrowth3y(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label htmlFor="s1-op" className="block text-[11px] text-slate-600 dark:text-slate-400">
+                حداقل رشد سود عملیاتی (٪)
+              </label>
+              <input
+                id="s1-op"
+                type="number"
+                value={minOpIncomeGrowth3y}
+                onChange={(e) => setMinOpIncomeGrowth3y(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label htmlFor="s1-ni" className="block text-[11px] text-slate-600 dark:text-slate-400">
+                حداقل رشد سود خالص (٪)
+              </label>
+              <input
+                id="s1-ni"
+                type="number"
+                value={minNetIncomeGrowth3y}
+                onChange={(e) => setMinNetIncomeGrowth3y(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label htmlFor="s1-eps" className="block text-[11px] text-slate-600 dark:text-slate-400">
+                حداقل رشد EPS ۳ ساله (٪)
+              </label>
+              <input
+                id="s1-eps"
+                type="number"
+                value={minEpsGrowth3y}
+                onChange={(e) => setMinEpsGrowth3y(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
           </div>
 
-          <form onSubmit={handleSaveFilter} className="flex items-center gap-1.5">
-            <input
-              type="text"
-              value={filterNameInput}
-              onChange={(e) => setFilterNameInput(e.target.value)}
-              placeholder="نام فیلتر برای ذخیره..."
-              className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-            />
-            <button
-              type="submit"
-              aria-label="ذخیره فیلتر شخصی"
-              className="rounded-lg bg-slate-900 p-2 text-white hover:bg-slate-800 dark:bg-teal-600 dark:hover:bg-teal-700 shrink-0"
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={requirePositiveCfoGrowth}
+                onChange={(e) => setRequirePositiveCfoGrowth(e.target.checked)}
+                className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+              />
+              <span>رشد مثبت جریان نقد عملیاتی (CFO)</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={requireStableMargin}
+                onChange={(e) => setRequireStableMargin(e.target.checked)}
+                className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+              />
+              <span>بهبود یا ثبات حاشیه سود خالص</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={requireReducingDebt}
+                onChange={(e) => setRequireReducingDebt(e.target.checked)}
+                className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+              />
+              <span>کاهش نسبت بدهی</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={requireCleanReceivables}
+                onChange={(e) => setRequireCleanReceivables(e.target.checked)}
+                className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+              />
+              <span>مطالبات سالم (بدون بند مشکوک‌الوصول)</span>
+            </label>
+          </div>
+        </div>
+
+        {/* Stage 2: Quality, Quadrant, MOS & Save */}
+        <div>
+          <div className="mb-2 text-xs font-bold text-slate-800 dark:text-slate-200">
+            مرحله ۲: فیلتر کیفیت کسب‌وکار، ماتریس و حاشیه امنیت (MOS)
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <select
+              value={quadrant}
+              onChange={(e) => setQuadrant(e.target.value as 'ALL' | QuadrantCategory)}
+              aria-label="فیلتر دسته‌بندی چهارگانه"
+              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
             >
-              <BookmarkPlus className="h-4 w-4" />
-            </button>
-          </form>
+              {QUADRANT_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+
+            <div className="flex items-center gap-2 text-xs">
+              <label htmlFor="min-quality" className="whitespace-nowrap text-slate-500 dark:text-slate-400">
+                حداقل کیفیت:
+              </label>
+              <input
+                id="min-quality"
+                type="number"
+                min="0"
+                max="100"
+                value={minQuality}
+                onChange={(e) => setMinQuality(Number(e.target.value) || 0)}
+                className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <label htmlFor="min-mos" className="whitespace-nowrap text-slate-500 dark:text-slate-400">
+                حداقل MOS٪:
+              </label>
+              <input
+                id="min-mos"
+                type="number"
+                min="-100"
+                max="100"
+                value={minMos}
+                onChange={(e) => setMinMos(Number(e.target.value) || -100)}
+                className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            <form onSubmit={handleSaveFilter} className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={filterNameInput}
+                onChange={(e) => setFilterNameInput(e.target.value)}
+                placeholder="نام فیلتر برای ذخیره..."
+                className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+              <button
+                type="submit"
+                aria-label="ذخیره فیلتر شخصی"
+                className="rounded-lg bg-slate-900 p-2 text-white hover:bg-slate-800 dark:bg-teal-600 dark:hover:bg-teal-700 shrink-0"
+              >
+                <BookmarkPlus className="h-4 w-4" />
+              </button>
+            </form>
+          </div>
         </div>
 
         {screenerFilters.length > 0 && (
@@ -464,15 +700,67 @@ export const ScreenerPage: React.FC = () => {
             <thead>
               <tr className="border-b border-slate-100 text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <th className="py-2.5 font-medium">واچ‌لیست</th>
-                <th className="py-2.5 font-medium">نماد / شرکت</th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => toggleSort('SYMBOL')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>نماد / شرکت</span>
+                    {renderSortIcon('SYMBOL')}
+                  </button>
+                </th>
                 <th className="py-2.5 font-medium">صنعت</th>
-                <th className="py-2.5 font-medium">امتیاز نقدشوندگی</th>
-                <th className="py-2.5 font-medium">کیفیت</th>
-                <th className="py-2.5 font-medium">ROIC / ROE</th>
-                <th className="py-2.5 font-medium">P/E نرمال</th>
-                <th className="py-2.5 font-medium">قیمت ({unitLabelFa(unit)})</th>
-                <th className="py-2.5 font-medium">ارزش ذاتی</th>
-                <th className="py-2.5 font-medium">حاشیه امنیت</th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => toggleSort('LIQUIDITY')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>نقدشوندگی</span>
+                    {renderSortIcon('LIQUIDITY')}
+                  </button>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <div className="inline-flex items-center gap-1">
+                    <button type="button" onClick={() => toggleSort('QUALITY')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                      <span>کیفیت</span>
+                      {renderSortIcon('QUALITY')}
+                    </button>
+                    <HelpTip title="امتیاز کیفیت کسب‌وکار" description="ترکیبی از سودآوری، بازده سرمایه، جریان نقد، سلامت بدهی، مزیت رقابتی و گزارش حسابرس از ۰ تا ۱۰۰." />
+                  </div>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <div className="inline-flex items-center gap-1">
+                    <button type="button" onClick={() => toggleSort('ROIC_ROE')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                      <span>ROIC / ROE</span>
+                      {renderSortIcon('ROIC_ROE')}
+                    </button>
+                    <HelpTip title="بازده سرمایه به‌کاررفته و حقوق مالکانه" description="نشان می‌دهد شرکت به ازای هر ۱۰۰ تومان سرمایه چه میزان سود می‌سازد." />
+                  </div>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => toggleSort('PE')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>P/E نرمال</span>
+                    {renderSortIcon('PE')}
+                  </button>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => toggleSort('PRICE')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>قیمت ({unitLabelFa(unit)})</span>
+                    {renderSortIcon('PRICE')}
+                  </button>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <div className="inline-flex items-center gap-1">
+                    <button type="button" onClick={() => toggleSort('INTRINSIC')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                      <span>ارزش ذاتی (DCF / P/E / NAV)</span>
+                      {renderSortIcon('INTRINSIC')}
+                    </button>
+                    <HelpTip title="سه‌گانه ارزش‌گذاری" description="مقایسه هم‌زمان ارزش ذاتی تنزیل جریان نقد (DCF)، ارزش بر مبنای P/E نسبی صنعت و ارزش دارایی خالص/دفتری (NAV)." />
+                  </div>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <div className="inline-flex items-center gap-1">
+                    <button type="button" onClick={() => toggleSort('MOS')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                      <span>حاشیه امنیت</span>
+                      {renderSortIcon('MOS')}
+                    </button>
+                    <HelpTip title="حاشیه امنیت (MOS)" description="اختلاف درصدی ارزش ذاتی با قیمت فعلی سهم." directionHint="عدد مثبت و بزرگ‌تر به معنای ارزانی بیشتر سهم است." />
+                  </div>
+                </th>
                 <th className="py-2.5 font-medium">دسته‌بندی</th>
               </tr>
             </thead>
@@ -527,8 +815,13 @@ export const ScreenerPage: React.FC = () => {
                     <td className="py-3 font-mono-num">
                       {formatMoney(item.company.currentPriceRial, unit, { includeUnit: false })}
                     </td>
-                    <td className="py-3 font-mono-num font-semibold">
-                      {formatMoney(item.valuation.primaryIntrinsicPerShareRial, unit, { includeUnit: false })}
+                    <td className="py-3 font-mono-num">
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
+                        {formatMoney(item.valuation.primaryIntrinsicPerShareRial, unit, { includeUnit: false })}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        DCF: {formatMoney(item.valuation.dcfIntrinsicPerShareRial, unit, { includeUnit: false })} · P/E: {formatMoney(item.valuation.peRelativePerShareRial, unit, { includeUnit: false })} · NAV: {formatMoney(item.valuation.navPerShareRial ?? item.valuation.bookValuePerShareRial, unit, { includeUnit: false })}
+                      </div>
                     </td>
                     <td
                       className={`py-3 font-mono-num font-bold ${

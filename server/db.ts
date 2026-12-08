@@ -8,6 +8,7 @@ import type {
   CompanyEntity,
   DividendCalendarEvent,
   ExchangeRateRecord,
+  GoldMacroSnapshot,
   LiquidityUniverseFilterConfig,
   MarketHoliday,
   MarketUniverseStock,
@@ -43,6 +44,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   currencyUnit: 'TOMAN',
   theme: 'light',
   decimals: 0,
+  annualInflationRatePct: 42.2,
   primaryFreeFxSource: 'Tabloo (GitHub)',
   backupFreeFxSource: 'Iran-Market (GitHub)',
   staleDataWarningHours: 24,
@@ -55,6 +57,56 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
     overvaluedMosMaxPct: 10,
   },
   universeFilter: DEFAULT_UNIVERSE_FILTER,
+};
+
+export interface LiveMarketSnapshot {
+  updatedAt: string;
+  bourseCapRial: number;
+  farabourseCapRial: number;
+  dailyTradingValueRial: number;
+  tedpix: number;
+  tedpixDailyChangePct: number;
+  equalWeightedIndex: number;
+  equalWeightedDailyChangePct: number;
+  retailBuyValueRial: number;
+  retailSellValueRial: number;
+  retailNetMoneyFlowRial: number;
+  retailBuyCount: number;
+  retailSellCount: number;
+  retailBuyPerCapitaRial: number | null;
+  retailSellPerCapitaRial: number | null;
+  buyerToSellerPowerRatio: number | null;
+  capWeightedPE: number | null;
+  exLossCapWeightedPE: number | null;
+  buyQueuesCount: number;
+  sellQueuesCount: number;
+  buyQueuesValueRial: number;
+  sellQueuesValueRial: number;
+  peSourceNote: string;
+}
+
+export const DEFAULT_GOLD_MACRO_SNAPSHOT: GoldMacroSnapshot = {
+  updatedAt: '2026-12-01T00:00:00Z',
+  goldUsdPerOz: 3805.8,
+  goldChangePct: 0.65,
+  silverUsdPerOz: 45.82,
+  silverChangePct: 0.9,
+  copperUsdPerLb: 5.62,
+  copperChangePct: 0.4,
+  dxyIndex: 104.7,
+  dxyChangePct: -0.15,
+  us10yYieldPct: 4.18,
+  usFedFundsPct: 3.75,
+  usCpiYoYPct: 2.85,
+  us10yRealRatePct: 1.65,
+  goldEtfFlowBillionUsd: 4.2,
+  centralBankDemandTonnesAnnual: 980,
+  iranInflationYoYPct: 42.2,
+  sources: {
+    commodities: 'Yahoo Finance (GC=F / SI=F / HG=F)',
+    macro: 'FRED (DGS10 / DFII10 / FEDFUNDS / CPIAUCSL)',
+    iranCpi: 'World Bank (FP.CPI.TOTL.ZG)',
+  },
 };
 
 export interface DataSyncLogRow {
@@ -202,6 +254,18 @@ class FundevoDatabase {
         payload TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS live_market_snapshot (
+        id TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS gold_macro_snapshot (
+        id TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
   }
 
@@ -315,6 +379,10 @@ class FundevoDatabase {
       nextSettings.universeFilter = DEFAULT_UNIVERSE_FILTER;
       settingsChanged = true;
     }
+    if (settings.annualInflationRatePct === undefined) {
+      nextSettings.annualInflationRatePct = 42.2;
+      settingsChanged = true;
+    }
     if (settingsChanged) {
       this.saveSettings(nextSettings);
     }
@@ -407,6 +475,32 @@ class FundevoDatabase {
     this.db
       .prepare('INSERT OR REPLACE INTO user_settings (id, payload, updated_at) VALUES (?, ?, ?)')
       .run('default', JSON.stringify(settings), new Date().toISOString());
+  }
+
+  public getLiveMarketSnapshot(): LiveMarketSnapshot | null {
+    const row = this.db.prepare('SELECT payload FROM live_market_snapshot WHERE id = ?').get('latest') as
+      | { payload: string }
+      | undefined;
+    return row ? (JSON.parse(row.payload) as LiveMarketSnapshot) : null;
+  }
+
+  public saveLiveMarketSnapshot(snap: LiveMarketSnapshot) {
+    this.db
+      .prepare('INSERT OR REPLACE INTO live_market_snapshot (id, payload, updated_at) VALUES (?, ?, ?)')
+      .run('latest', JSON.stringify(snap), snap.updatedAt);
+  }
+
+  public getGoldMacroSnapshot(): GoldMacroSnapshot {
+    const row = this.db.prepare('SELECT payload FROM gold_macro_snapshot WHERE id = ?').get('latest') as
+      | { payload: string }
+      | undefined;
+    return row ? { ...DEFAULT_GOLD_MACRO_SNAPSHOT, ...(JSON.parse(row.payload) as GoldMacroSnapshot) } : DEFAULT_GOLD_MACRO_SNAPSHOT;
+  }
+
+  public saveGoldMacroSnapshot(snap: GoldMacroSnapshot) {
+    this.db
+      .prepare('INSERT OR REPLACE INTO gold_macro_snapshot (id, payload, updated_at) VALUES (?, ?, ?)')
+      .run('latest', JSON.stringify(snap), snap.updatedAt);
   }
 
   public getHolidays(): MarketHoliday[] {

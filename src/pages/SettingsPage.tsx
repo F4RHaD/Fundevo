@@ -1,23 +1,155 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Briefcase,
   CalendarPlus,
   CheckSquare,
+  Cpu,
   Database,
   Download,
+  Droplets,
   ExternalLink,
+  Factory,
   Filter,
+  Flame,
+  Landmark,
+  Layers,
+  Pickaxe,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
+  Shield,
   Square,
   Star,
   Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { HelpTip } from '../components/HelpTip';
 import { formatJalaliDateTime } from '../domain/jalali';
 import { formatMoney, formatNumber, formatPct, toPersianDigits, unitLabelFa } from '../domain/currency';
-import type { LiquidityUniverseFilterConfig, MarketUniverseStock, UserSettings } from '../domain/types';
+import type {
+  CurrencyUnit,
+  IndustryType,
+  LiquidityUniverseFilterConfig,
+  MarketUniverseStock,
+  UserSettings,
+} from '../domain/types';
+
+const UNIVERSE_INDUSTRY_ICONS: {
+  value: 'ALL' | IndustryType;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { value: 'ALL', label: 'همه صنایع', icon: Layers },
+  { value: 'METALS', label: 'فلزات اساسی', icon: Factory },
+  { value: 'PETROCHEMICAL', label: 'پتروشیمی', icon: Flame },
+  { value: 'REFINING', label: 'پالایشی', icon: Droplets },
+  { value: 'MINING', label: 'معدنی', icon: Pickaxe },
+  { value: 'BANK', label: 'بانک', icon: Landmark },
+  { value: 'INSURANCE', label: 'بیمه', icon: Shield },
+  { value: 'HOLDING', label: 'هلدینگ', icon: Briefcase },
+  { value: 'MANUFACTURING', label: 'تولیدی', icon: Factory },
+  { value: 'SERVICES', label: 'خدمات', icon: Cpu },
+];
+
+type UniverseSortKey = 'SYMBOL' | 'PRICE' | 'CHANGE' | 'VALUE' | 'TRADES' | 'TURNOVER' | 'SPREAD' | 'MCAP';
+
+interface UniverseRowProps {
+  stock: MarketUniverseStock;
+  inWatch: boolean;
+  unit: CurrencyUnit;
+  onToggleWatchlist: (insCode: string) => void;
+  onOpenCompany: (insCode: string) => void;
+}
+
+const UniverseRow: React.FC<UniverseRowProps> = React.memo(
+  ({ stock: s, inWatch, unit, onToggleWatchlist, onOpenCompany }) => (
+    <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+      <td className="py-2.5">
+        <button
+          type="button"
+          onClick={() => onToggleWatchlist(s.insCode)}
+          aria-label={`افزودن یا حذف ${s.symbol} در واچ‌لیست`}
+          className={`inline-flex items-center gap-1 rounded p-1 ${
+            inWatch ? 'text-amber-500' : 'text-slate-300 hover:text-slate-500 dark:text-slate-600'
+          }`}
+        >
+          <Star className="h-4 w-4" fill={inWatch ? 'currentColor' : 'none'} />
+        </button>
+      </td>
+      <td className="py-2.5">
+        <button
+          type="button"
+          onClick={() => onOpenCompany(s.insCode)}
+          className="font-bold text-teal-700 hover:underline dark:text-teal-400"
+        >
+          {s.symbol}
+        </button>
+        <div className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[200px] truncate">{s.nameFa}</div>
+      </td>
+      <td className="py-2.5">
+        <div className="text-slate-700 dark:text-slate-300">{s.marketLabelFa}</div>
+        <div className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[160px] truncate">{s.sectorNameFa}</div>
+      </td>
+      <td className="py-2.5 font-mono-num font-semibold">
+        {formatMoney(s.closePriceRial || s.lastPriceRial, unit, { includeUnit: false })}
+      </td>
+      <td
+        className={`py-2.5 font-mono-num font-semibold ${
+          s.dailyChangePct > 0
+            ? 'text-emerald-700 dark:text-emerald-400'
+            : s.dailyChangePct < 0
+            ? 'text-rose-700 dark:text-rose-400'
+            : 'text-slate-500'
+        }`}
+      >
+        {formatPct(s.dailyChangePct, 2, true)}
+      </td>
+      <td className="py-2.5 font-mono-num">
+        {s.dailyValueRial > 0 ? formatMoney(s.dailyValueRial, unit, { compact: true }) : '۰'}
+      </td>
+      <td className="py-2.5 font-mono-num">{formatNumber(s.tradesCount, 0)}</td>
+      <td className="py-2.5 font-mono-num">{formatPct(s.turnoverRatioPct, 2)}</td>
+      <td className="py-2.5 font-mono-num">
+        {s.bidAskSpreadPct !== null ? formatPct(s.bidAskSpreadPct, 2) : '—'}
+      </td>
+      <td className="py-2.5">
+        <span
+          className={
+            s.queueStatus === 'NONE'
+              ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+              : s.queueStatus === 'BUY_QUEUE'
+              ? 'text-teal-700 dark:text-teal-400 font-medium'
+              : s.queueStatus === 'SELL_QUEUE'
+              ? 'text-amber-700 dark:text-amber-400 font-medium'
+              : 'text-slate-500 dark:text-slate-400'
+          }
+        >
+          {s.queueStatus === 'NONE'
+            ? 'قابل معامله'
+            : s.queueStatus === 'BUY_QUEUE'
+            ? 'صف خرید'
+            : s.queueStatus === 'SELL_QUEUE'
+            ? 'صف فروش'
+            : 'متوقف امروز'}
+        </span>
+      </td>
+      <td className="py-2.5">
+        <button
+          type="button"
+          onClick={() => onOpenCompany(s.insCode)}
+          className="inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400 font-semibold"
+        >
+          <span>مدل و ارزش‌گذاری</span>
+          <ExternalLink className="h-3 w-3" />
+        </button>
+      </td>
+    </tr>
+  )
+);
 
 function normalizeFa(input: string): string {
   return (input || '')
@@ -81,9 +213,11 @@ export const SettingsPage: React.FC = () => {
 
   // 773-Stock Universe Table & Filter State
   const [searchQuery, setSearchQuery] = useState('');
+  const [industryIconFilter, setIndustryIconFilter] = useState<'ALL' | IndustryType>('ALL');
   const [sectorFilter, setSectorFilter] = useState('ALL');
   const [onlyWatchlist, setOnlyWatchlist] = useState(false);
-  const [sortBy, setSortBy] = useState<'VALUE' | 'TRADES' | 'TURNOVER' | 'MCAP' | 'CHANGE'>('VALUE');
+  const [sortBy, setSortBy] = useState<UniverseSortKey>('VALUE');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 50;
 
@@ -140,10 +274,43 @@ export const SettingsPage: React.FC = () => {
 
   const uf: LiquidityUniverseFilterConfig = draft?.universeFilter ?? DEFAULT_UNIVERSE_FILTER;
 
+  const handleToggleSort = (col: UniverseSortKey) => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortBy(col);
+      setSortDir(col === 'SYMBOL' ? 'asc' : 'desc');
+    }
+  };
+
+  const renderSortIcon = (col: UniverseSortKey) => {
+    if (sortBy !== col) return <ArrowUpDown className="h-3 w-3 opacity-45" />;
+    return sortDir === 'desc' ? (
+      <ArrowDown className="h-3 w-3 text-teal-700 dark:text-teal-400" />
+    ) : (
+      <ArrowUp className="h-3 w-3 text-teal-700 dark:text-teal-400" />
+    );
+  };
+
+  const handleRowToggleWatchlist = React.useCallback(
+    (insCode: string) => {
+      toggleWatchlist({ insCode });
+    },
+    [toggleWatchlist]
+  );
+
+  const handleRowOpenCompany = React.useCallback(
+    (insCode: string) => {
+      openUniverseCompany(insCode);
+    },
+    [openUniverseCompany]
+  );
+
   const filteredUniverse = useMemo(() => {
     const q = normalizeFa(searchQuery);
     const filtered = universe.filter((s) => {
       if (!uf.markets.includes(s.market)) return false;
+      if (industryIconFilter !== 'ALL' && s.industry !== industryIconFilter) return false;
       if (sectorFilter !== 'ALL' && s.sectorNameFa !== sectorFilter) return false;
       if (onlyWatchlist && !isUniverseInWatchlist(s)) return false;
       if (q) {
@@ -163,15 +330,30 @@ export const SettingsPage: React.FC = () => {
       return true;
     });
 
+    const mul = sortDir === 'asc' ? 1 : -1;
     filtered.sort((a, b) => {
-      if (sortBy === 'TRADES') return b.tradesCount - a.tradesCount;
-      if (sortBy === 'TURNOVER') return b.turnoverRatioPct - a.turnoverRatioPct;
-      if (sortBy === 'MCAP') return b.marketCapRial - a.marketCapRial;
-      if (sortBy === 'CHANGE') return b.dailyChangePct - a.dailyChangePct;
-      return b.dailyValueRial - a.dailyValueRial;
+      switch (sortBy) {
+        case 'SYMBOL':
+          return mul * a.symbol.localeCompare(b.symbol, 'fa');
+        case 'PRICE':
+          return mul * ((a.closePriceRial || a.lastPriceRial) - (b.closePriceRial || b.lastPriceRial));
+        case 'TRADES':
+          return mul * (a.tradesCount - b.tradesCount);
+        case 'TURNOVER':
+          return mul * (a.turnoverRatioPct - b.turnoverRatioPct);
+        case 'SPREAD':
+          return mul * ((a.bidAskSpreadPct ?? 999) - (b.bidAskSpreadPct ?? 999));
+        case 'MCAP':
+          return mul * (a.marketCapRial - b.marketCapRial);
+        case 'CHANGE':
+          return mul * (a.dailyChangePct - b.dailyChangePct);
+        case 'VALUE':
+        default:
+          return mul * (a.dailyValueRial - b.dailyValueRial);
+      }
     });
     return filtered;
-  }, [universe, uf, sectorFilter, onlyWatchlist, searchQuery, sortBy, insCodeToCompanyId, watchlistSet]);
+  }, [universe, uf, industryIconFilter, sectorFilter, onlyWatchlist, searchQuery, sortBy, sortDir, insCodeToCompanyId, watchlistSet]);
 
   const totalPages = Math.max(1, Math.ceil(filteredUniverse.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -184,6 +366,7 @@ export const SettingsPage: React.FC = () => {
     setPage(1);
   }, [
     searchQuery,
+    industryIconFilter,
     sectorFilter,
     onlyWatchlist,
     uf.minDailyValueRial,
@@ -551,6 +734,29 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
+        {/* Industry Icons Quick Filter */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {UNIVERSE_INDUSTRY_ICONS.map((opt) => {
+            const Icon = opt.icon;
+            const active = industryIconFilter === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setIndustryIconFilter(opt.value)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  active
+                    ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
         {/* Search, Sector Filter, Sort & Bulk Watchlist Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -568,28 +774,15 @@ export const SettingsPage: React.FC = () => {
             <select
               value={sectorFilter}
               onChange={(e) => setSectorFilter(e.target.value)}
-              aria-label="فیلتر گروه صنعت"
+              aria-label="فیلتر زیرگروه دقیق صنعت"
               className="max-w-[200px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
             >
-              <option value="ALL">همه صنایع ({toPersianDigits(universe.length)})</option>
+              <option value="ALL">همه زیرگروه‌ها ({toPersianDigits(universe.length)})</option>
               {sectorOptions.map((sec) => (
                 <option key={sec.name} value={sec.name}>
                   {sec.name} ({toPersianDigits(sec.cnt)})
                 </option>
               ))}
-            </select>
-
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-              aria-label="مرتب‌سازی فهرست بورس"
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-            >
-              <option value="VALUE">مرتب‌سازی: بیشترین ارزش معاملات</option>
-              <option value="TRADES">مرتب‌سازی: بیشترین تعداد معاملات</option>
-              <option value="TURNOVER">مرتب‌سازی: بیشترین گردش سهام ٪</option>
-              <option value="MCAP">مرتب‌سازی: بزرگ‌ترین ارزش بازار</option>
-              <option value="CHANGE">مرتب‌سازی: بازده روزانه</option>
             </select>
 
             <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
@@ -636,15 +829,58 @@ export const SettingsPage: React.FC = () => {
             <thead>
               <tr className="border-b border-slate-100 text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <th className="py-2.5 font-medium">واچ‌لیست</th>
-                <th className="py-2.5 font-medium">نماد و نام شرکت</th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => handleToggleSort('SYMBOL')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>نماد و شرکت</span>
+                    {renderSortIcon('SYMBOL')}
+                  </button>
+                </th>
                 <th className="py-2.5 font-medium">بازار / صنعت</th>
-                <th className="py-2.5 font-medium">قیمت ({unitLabelFa(unit)})</th>
-                <th className="py-2.5 font-medium">تغییر روز</th>
-                <th className="py-2.5 font-medium">ارزش معاملات روز</th>
-                <th className="py-2.5 font-medium">تعداد معامله</th>
-                <th className="py-2.5 font-medium">گردش٪</th>
-                <th className="py-2.5 font-medium">اسپرد٪</th>
-                <th className="py-2.5 font-medium">وضعیت تابلو</th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => handleToggleSort('PRICE')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>قیمت ({unitLabelFa(unit)})</span>
+                    {renderSortIcon('PRICE')}
+                  </button>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => handleToggleSort('CHANGE')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>تغییر روز</span>
+                    {renderSortIcon('CHANGE')}
+                  </button>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => handleToggleSort('VALUE')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>ارزش معاملات روز</span>
+                    {renderSortIcon('VALUE')}
+                  </button>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => handleToggleSort('TRADES')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>تعداد معامله</span>
+                    {renderSortIcon('TRADES')}
+                  </button>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => handleToggleSort('TURNOVER')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>گردش٪</span>
+                    {renderSortIcon('TURNOVER')}
+                  </button>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <button type="button" onClick={() => handleToggleSort('SPREAD')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                    <span>اسپرد٪</span>
+                    {renderSortIcon('SPREAD')}
+                  </button>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <div className="inline-flex items-center gap-1">
+                    <span>وضعیت تابلو</span>
+                    <HelpTip
+                      title="وضعیت معاملاتی امروز"
+                      description="توقف یک‌روزه (مثلاً برای مجمع یا شفاف‌سازی) به معنای غیرنقدشوندگی سهم نیست و امتیازی از نقدشوندگی تاریخی کسر نمی‌کند."
+                    />
+                  </div>
+                </th>
                 <th className="py-2.5 font-medium">تحلیل</th>
               </tr>
             </thead>
@@ -656,96 +892,16 @@ export const SettingsPage: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                pageItems.map((s) => {
-                  const inWatch = isUniverseInWatchlist(s);
-                  return (
-                    <tr key={s.insCode} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5">
-                        <button
-                          type="button"
-                          onClick={() => toggleWatchlist({ insCode: s.insCode })}
-                          aria-label={`افزودن یا حذف ${s.symbol} در واچ‌لیست`}
-                          className={`inline-flex items-center gap-1 rounded p-1 ${
-                            inWatch ? 'text-amber-500' : 'text-slate-300 hover:text-slate-500 dark:text-slate-600'
-                          }`}
-                        >
-                          <Star className="h-4 w-4" fill={inWatch ? 'currentColor' : 'none'} />
-                        </button>
-                      </td>
-                      <td className="py-2.5">
-                        <button
-                          type="button"
-                          onClick={() => openUniverseCompany(s.insCode)}
-                          className="font-bold text-teal-700 hover:underline dark:text-teal-400"
-                        >
-                          {s.symbol}
-                        </button>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[200px] truncate">
-                          {s.nameFa}
-                        </div>
-                      </td>
-                      <td className="py-2.5">
-                        <div className="text-slate-700 dark:text-slate-300">{s.marketLabelFa}</div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[160px] truncate">
-                          {s.sectorNameFa}
-                        </div>
-                      </td>
-                      <td className="py-2.5 font-mono-num font-semibold">
-                        {formatMoney(s.closePriceRial || s.lastPriceRial, unit, { includeUnit: false })}
-                      </td>
-                      <td
-                        className={`py-2.5 font-mono-num font-semibold ${
-                          s.dailyChangePct > 0
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : s.dailyChangePct < 0
-                            ? 'text-rose-700 dark:text-rose-400'
-                            : 'text-slate-500'
-                        }`}
-                      >
-                        {formatPct(s.dailyChangePct, 2, true)}
-                      </td>
-                      <td className="py-2.5 font-mono-num">
-                        {s.dailyValueRial > 0 ? formatMoney(s.dailyValueRial, unit, { compact: true }) : '۰'}
-                      </td>
-                      <td className="py-2.5 font-mono-num">{formatNumber(s.tradesCount, 0)}</td>
-                      <td className="py-2.5 font-mono-num">{formatPct(s.turnoverRatioPct, 2)}</td>
-                      <td className="py-2.5 font-mono-num">
-                        {s.bidAskSpreadPct !== null ? formatPct(s.bidAskSpreadPct, 2) : '—'}
-                      </td>
-                      <td className="py-2.5">
-                        <span
-                          className={
-                            s.queueStatus === 'NONE'
-                              ? 'text-emerald-700 dark:text-emerald-400 font-medium'
-                              : s.queueStatus === 'BUY_QUEUE'
-                              ? 'text-teal-700 dark:text-teal-400 font-medium'
-                              : s.queueStatus === 'SELL_QUEUE'
-                              ? 'text-amber-700 dark:text-amber-400 font-medium'
-                              : 'text-slate-500 dark:text-slate-400'
-                          }
-                        >
-                          {s.queueStatus === 'NONE'
-                            ? 'قابل معامله'
-                            : s.queueStatus === 'BUY_QUEUE'
-                            ? 'صف خرید'
-                            : s.queueStatus === 'SELL_QUEUE'
-                            ? 'صف فروش'
-                            : 'متوقف / بدون معامله'}
-                        </span>
-                      </td>
-                      <td className="py-2.5">
-                        <button
-                          type="button"
-                          onClick={() => openUniverseCompany(s.insCode)}
-                          className="inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400 font-semibold"
-                        >
-                          <span>مدل و ارزش‌گذاری</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
+                pageItems.map((s) => (
+                  <UniverseRow
+                    key={s.insCode}
+                    stock={s}
+                    inWatch={isUniverseInWatchlist(s)}
+                    unit={unit}
+                    onToggleWatchlist={handleRowToggleWatchlist}
+                    onOpenCompany={handleRowOpenCompany}
+                  />
+                ))
               )}
             </tbody>
           </table>
@@ -820,18 +976,32 @@ export const SettingsPage: React.FC = () => {
               </div>
 
               <div>
-                <label htmlFor="set-decimals" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  تعداد اعشار نمایشی نسبت‌ها
-                </label>
+                <div className="flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <label htmlFor="set-inflation">نرخ تورم سالانه مبنا (٪)</label>
+                  <HelpTip
+                    title="نرخ تورم برای محاسبه رشد واقعی"
+                    description="رشدهای بنیادی ابتدا به صورت اسمی محاسبه می‌شوند و سپس برای نمایش رشد واقعی با این نرخ تعدیل می‌گردند. منبع همگام‌سازی خودکار: بانک جهانی."
+                  />
+                </div>
                 <input
-                  id="set-decimals"
+                  id="set-inflation"
                   type="number"
                   min="0"
-                  max="4"
-                  value={draft.decimals}
-                  onChange={(e) => setDraft({ ...draft, decimals: Number(e.target.value) || 0 })}
+                  max="200"
+                  step="0.1"
+                  value={draft.annualInflationRatePct ?? 42.2}
+                  onChange={(e) => setDraft({ ...draft, annualInflationRatePct: Number(e.target.value) || 0 })}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono-num text-xs dark:border-slate-700 dark:bg-slate-800"
                 />
+                {data.goldMacro?.iranInflationYoYPct !== null && data.goldMacro?.iranInflationYoYPct !== undefined && (
+                  <button
+                    type="button"
+                    onClick={() => setDraft({ ...draft, annualInflationRatePct: data.goldMacro.iranInflationYoYPct! })}
+                    className="mt-1 text-[11px] font-medium text-teal-700 hover:underline dark:text-teal-400"
+                  >
+                    اعمال آخرین نرخ تورم بانک جهانی ({formatPct(data.goldMacro.iranInflationYoYPct, 1)})
+                  </button>
+                )}
               </div>
 
               <div>

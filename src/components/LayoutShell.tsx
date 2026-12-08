@@ -5,6 +5,7 @@ import {
   Building2,
   CalendarDays,
   Clock,
+  Coins,
   DollarSign,
   Filter,
   LayoutDashboard,
@@ -12,6 +13,7 @@ import {
   Moon,
   RefreshCw,
   Settings,
+  SlidersHorizontal,
   Sun,
   X,
 } from 'lucide-react';
@@ -23,6 +25,8 @@ import type { NavSection } from '../types/api';
 const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'داشبورد بازار', icon: LayoutDashboard },
   { id: 'fx', label: 'مدیریت نرخ ارز', icon: DollarSign },
+  { id: 'fx-sensitivity', label: 'تحلیل ارزی صنایع', icon: SlidersHorizontal },
+  { id: 'gold-commodities', label: 'طلا و کامودیتی‌ها', icon: Coins },
   { id: 'assets', label: 'مقایسه بازدهی دارایی‌ها', icon: BarChart3 },
   { id: 'screener', label: 'غربالگری بنیادی', icon: Filter },
   { id: 'company', label: 'تحلیل و مدل‌سازی شرکت', icon: Building2 },

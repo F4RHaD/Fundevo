@@ -50,6 +50,11 @@ interface AppContextValue {
     type: 'OFFICIAL_HOLIDAY' | 'SPECIAL_HALT';
   }) => Promise<void>;
   restoreBackup: (backupObj: unknown) => Promise<void>;
+  syncGoldMacro: () => Promise<void>;
+  saveGoldMacroAssumptions: (payload: {
+    goldEtfFlowBillionUsd: number;
+    centralBankDemandTonnesAnnual: number;
+  }) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -182,9 +187,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const toggleWatchlist = useCallback(
     async (target: string | { companyId?: string; insCode?: string }) => {
       const payload = typeof target === 'string' ? { companyId: target } : target;
-      await postAndSync('/api/watchlist/toggle', 'POST', payload, 'فهرست پیگیری (Watchlist) به‌روزرسانی شد');
+      const res = await fetch('/api/watchlist/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || 'خطا در به‌روزرسانی واچ‌لیست');
+      }
+      setData((prev) => {
+        if (!prev) return prev;
+        const nextWatchlist = Array.isArray(json.watchlist) ? json.watchlist : prev.watchlist;
+        let nextAnalyzed = prev.analyzedCompanies;
+        if (
+          json.addedAnalyzedCompany &&
+          !prev.analyzedCompanies.some((a) => a.company.id === json.addedAnalyzedCompany.company.id)
+        ) {
+          nextAnalyzed = [...prev.analyzedCompanies, json.addedAnalyzedCompany];
+        }
+        return {
+          ...prev,
+          watchlist: nextWatchlist,
+          analyzedCompanies: nextAnalyzed,
+        };
+      });
+      showToast('فهرست پیگیری (Watchlist) به‌روزرسانی شد');
     },
-    [postAndSync]
+    [showToast]
   );
 
   const bulkWatchlistUpdate = useCallback(
@@ -249,6 +279,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [postAndSync]
   );
 
+  const syncGoldMacro = useCallback(async () => {
+    await postAndSync('/api/gold-macro/sync', 'POST', undefined, 'داده‌های جهانی طلا، نقره، مس، DXY و نرخ بهره آمریکا به‌روزرسانی شد');
+  }, [postAndSync]);
+
+  const saveGoldMacroAssumptions = useCallback(
+    async (payload: { goldEtfFlowBillionUsd: number; centralBankDemandTonnesAnnual: number }) => {
+      const res = await fetch('/api/gold-macro/manual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || 'خطا در ذخیره مفروضات کلان طلا');
+      }
+      if (json.goldMacro) {
+        setData((prev) => (prev ? { ...prev, goldMacro: json.goldMacro } : prev));
+      }
+      showToast('مفروضات جریان ETF و تقاضای بانک‌های مرکزی ذخیره شد');
+    },
+    [showToast]
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -280,6 +333,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveScreenerFilter,
         addHoliday,
         restoreBackup,
+        syncGoldMacro,
+        saveGoldMacroAssumptions,
       }}
     >
       {children}

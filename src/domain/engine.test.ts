@@ -5,6 +5,7 @@ import {
   displayAmountToRial,
   formatMoney,
   rialToDisplayAmount,
+  rialToHemmat,
 } from './currency';
 import {
   computeMarketStatus,
@@ -19,6 +20,7 @@ import { buildThreeStatementForecast } from './modeling';
 import { evaluateBusinessQuality } from './quality';
 import { analyzeDilution, classifyQuadrant, computeBacktestMetrics, computeDCF, computeValuation } from './valuation';
 import { computeAssetComparison, evaluateDividendEligibility } from './assets';
+import { computeGoldMacroGauge, simulateFxIndustrySensitivity } from './macroAndFx';
 import type { DailyTradePoint, FinancialStatementPeriod } from './types';
 
 test('Currency conversion converts strictly between Rial and Toman without float drift', () => {
@@ -536,4 +538,143 @@ test('Audit fixes: dynamic order book weights, zero BS gap, export FX, insurance
   assert.equal(holdVal.sotpPerShareRial, 160); // 200,000 * 0.8 / 1000 without subtracting 50,000 netDebt twice
   assert.ok(holdVal.warnings.some((w) => w.includes('DDM')));
   assert.ok(holdVal.warnings.some((w) => w.includes('منفی')));
+  assert.equal(holdVal.peRelativePerShareRial, 60);
+  assert.equal(holdVal.bookValuePerShareRial, 100);
 });
+
+test('Currency formatting avoids Hemmat Rial, removes Rial/Toman decimals, and halted-today remains tradable', () => {
+  const hemmat = rialToHemmat(50_000_000_000_000); // 5 Hemmat = 5 * 10^13 Rial
+  assert.equal(hemmat.toNumber(), 5);
+
+  const rialCompact = formatMoney(50_000_000_000_000, 'RIAL', { compact: true });
+  assert.ok(!rialCompact.includes('همت'), `Unexpected همت with RIAL: ${rialCompact}`);
+  assert.match(rialCompact, /هزار میلیارد ریال/);
+
+  const tomanCompact = formatMoney(50_000_000_000_000, 'TOMAN', { compact: true });
+  assert.match(tomanCompact, /همت/);
+
+  // Non-compact Toman/Rial must have zero decimals even if passed decimals option
+  const noDecToman = formatMoney(123_455, 'TOMAN', { decimals: 2 });
+  assert.ok(!noDecToman.includes('٫'), `Unexpected decimal separator in Toman price: ${noDecToman}`);
+
+  // Single-day halt does NOT disqualify a liquid stock
+  const liquidDays: DailyTradePoint[] = Array.from({ length: 60 }, (_, i) => ({
+    date: `2026-02-${String((i % 28) + 1).padStart(2, '0')}`,
+    closePriceRial: 10_000,
+    tradeVolume: 20_000_000,
+    tradeValueRial: 200_000_000_000,
+    isHalted: false,
+    hasBuyQueue: false,
+    hasSellQueue: false,
+    isLockedBuyQueue: false,
+    isLockedSellQueue: false,
+    queueVolume: 0,
+    queueValueRial: 0,
+    bestBidRial: 9990,
+    bestAskRial: 10010,
+  }));
+  const haltedToday = evaluateLiquidity({
+    history: liquidDays,
+    sharesOutstanding: 10_000_000_000,
+    freeFloatPct: 25,
+    isCurrentlyHalted: true,
+  });
+  assert.equal(haltedToday.status, 'TRADABLE');
+  assert.equal(haltedToday.hardFilterFailures.length, 0);
+});
+
+test('3Y fundamental growth metrics, FX industry sensitivity, and Gold macro gauge work accurately', () => {
+  const oldest: FinancialStatementPeriod = {
+    periodLabel: '1401',
+    fiscalYearEndJalali: '1401/12/29',
+    isConsolidated: true,
+    isAudited: true,
+    reportVersion: 1,
+    isRestated: false,
+    revenue: 1_000,
+    cogs: 650,
+    grossProfit: 350,
+    sgaExpenses: 100,
+    operatingIncome: 250,
+    interestExpense: 20,
+    depreciationAmortization: 30,
+    nonOperatingIncome: 0,
+    assetSaleGain: 0,
+    fxGainLoss: 0,
+    investmentIncome: 0,
+    nonRecurringLosses: 0,
+    taxExpense: 40,
+    netIncome: 190,
+    netIncomeAttributableToParent: 190,
+    sharesOutstanding: 100,
+    cashAndEquivalents: 100,
+    excessCash: 50,
+    accountsReceivable: 100,
+    inventory: 100,
+    currentAssets: 350,
+    fixedAssets: 650,
+    totalAssets: 1_000,
+    accountsPayable: 80,
+    currentLiabilities: 200,
+    shortTermDebt: 100,
+    longTermDebt: 200,
+    totalLiabilities: 500,
+    commonEquity: 500,
+    minorityInterest: 0,
+    preferredEquity: 0,
+    cfo: 180,
+    capex: 50,
+    dividendsPaid: 60,
+  };
+  const newest: FinancialStatementPeriod = {
+    ...oldest,
+    periodLabel: '1403',
+    revenue: 1_440,
+    operatingIncome: 400,
+    netIncome: 304,
+    netIncomeAttributableToParent: 304,
+    totalAssets: 1_200,
+    totalLiabilities: 480, // Debt ratio dropped from 50% to 40% (-10%)
+    cfo: 324,
+  };
+  const ratios = computeRatios({ statements: [oldest, newest], industry: 'PETROCHEMICAL', inflationPct: 40 });
+  assert.ok(ratios.operatingIncomeCagr3yPct !== null && ratios.operatingIncomeCagr3yPct > 0);
+  assert.ok(ratios.epsGrowth3yPct !== null && ratios.epsGrowth3yPct > 0);
+  assert.ok(ratios.cfoGrowth3yPct !== null && ratios.cfoGrowth3yPct > 0);
+  assert.ok(ratios.netMarginDeltaPct !== null && ratios.netMarginDeltaPct > 0);
+  assert.equal(ratios.debtRatioDeltaPct, -10);
+
+  const fxRes = simulateFxIndustrySensitivity({
+    baseUsdRial: 2_000_000,
+    simulatedUsdRial: 2_400_000, // +20%
+    marketUniverse: [],
+    analyzedCompanies: [],
+  });
+  const petro = fxRes.find((x) => x.industry === 'PETROCHEMICAL')!;
+  const mfg = fxRes.find((x) => x.industry === 'MANUFACTURING')!;
+  assert.ok(petro.estimatedProfitImpactPct > mfg.estimatedProfitImpactPct);
+  assert.equal(petro.fxShockPct, 20);
+
+  const bullishGauge = computeGoldMacroGauge({
+    updatedAt: '2026-12-01T00:00:00Z',
+    goldUsdPerOz: 3800,
+    goldChangePct: 1.2,
+    silverUsdPerOz: 45,
+    silverChangePct: 1.5,
+    copperUsdPerLb: 5.5,
+    copperChangePct: 0.4,
+    dxyIndex: 96,
+    dxyChangePct: -0.5,
+    us10yYieldPct: 3.6,
+    usFedFundsPct: 3.25,
+    usCpiYoYPct: 3.4,
+    us10yRealRatePct: 0.2,
+    goldEtfFlowBillionUsd: 8.5,
+    centralBankDemandTonnesAnnual: 1020,
+    iranInflationYoYPct: 42.2,
+    sources: {},
+  });
+  assert.ok(bullishGauge.score >= 76);
+  assert.equal(bullishGauge.regime, 'STRONGLY_BULLISH');
+});
+

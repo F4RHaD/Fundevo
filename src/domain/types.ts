@@ -290,7 +290,12 @@ export interface FinancialRatiosResult {
   normalizedNetIncomeRial: number;
   nonRecurringAdjustmentRial: number;
   revenueCagr3yPct: number | null;
+  operatingIncomeCagr3yPct: number | null;
   netIncomeCagr3yPct: number | null;
+  epsGrowth3yPct: number | null;
+  cfoGrowth3yPct: number | null;
+  netMarginDeltaPct: number | null;
+  debtRatioDeltaPct: number | null;
   realRevenueGrowthPct: number | null;
   realNetIncomeGrowthPct: number | null;
   cfoToNetIncome: number | null;
@@ -445,6 +450,8 @@ export interface ValuationResult {
   terminalValueSharePct: number | null;
   ddmPerShareRial: number | null;
   navPerShareRial: number | null;
+  peRelativePerShareRial: number | null;
+  bookValuePerShareRial: number | null;
   priceToNav: number | null;
   sotpPerShareRial: number | null;
   primaryMethodUsed: string;
@@ -615,6 +622,7 @@ export interface UserSettings {
   currencyUnit: CurrencyUnit;
   theme: 'light' | 'dark';
   decimals: number;
+  annualInflationRatePct?: number;
   primaryFreeFxSource: string;
   backupFreeFxSource: string;
   staleDataWarningHours: number;
@@ -627,4 +635,66 @@ export interface UserSettings {
     overvaluedMosMaxPct: number;
   };
   universeFilter?: LiquidityUniverseFilterConfig;
+}
+
+export interface IndustryFxElasticityProfile {
+  industry: IndustryType;
+  labelFa: string;
+  categoryFa: string;
+  exportRevenueSharePct: number;
+  importedInputSharePct: number;
+  fxDebtExposurePct: number;
+  pricingPowerScore: number; // 0..10
+  rateBasisFa: string;
+  isDollarCommodityLeader: boolean;
+  summaryNoteFa: string;
+}
+
+export interface IndustryFxSensitivityResult extends IndustryFxElasticityProfile {
+  companiesCount: number;
+  universeMarketCapRial: number;
+  fxShockPct: number;
+  estimatedRevenueImpactPct: number;
+  estimatedProfitImpactPct: number;
+  estimatedValuationImpactPct: number;
+  sensitivityRankScore: number;
+}
+
+export interface GoldMacroSnapshot {
+  updatedAt: string;
+  goldUsdPerOz: number | null;
+  goldChangePct: number | null;
+  silverUsdPerOz: number | null;
+  silverChangePct: number | null;
+  copperUsdPerLb: number | null;
+  copperChangePct: number | null;
+  dxyIndex: number | null;
+  dxyChangePct: number | null;
+  us10yYieldPct: number | null;
+  usFedFundsPct: number | null;
+  usCpiYoYPct: number | null;
+  us10yRealRatePct: number | null;
+  goldEtfFlowBillionUsd: number;
+  centralBankDemandTonnesAnnual: number;
+  iranInflationYoYPct: number | null;
+  sources: Record<string, string>;
+}
+
+export interface GoldGaugeDriver {
+  key: string;
+  labelFa: string;
+  currentValueLabel: string;
+  signal: 'BULLISH' | 'NEUTRAL' | 'BEARISH';
+  scoreDelta: number;
+  explanationFa: string;
+}
+
+export interface GoldGaugeEvaluation {
+  score: number; // 0..100
+  regime: 'STRONGLY_BULLISH' | 'BULLISH' | 'NEUTRAL' | 'BEARISH' | 'STRONGLY_BEARISH';
+  regimeLabelFa: string;
+  goldSilverRatio: number | null;
+  copperGoldSignalFa: string;
+  drivers: GoldGaugeDriver[];
+  summaryFa: string;
 }

@@ -13,7 +13,7 @@ import {
 export function analyzeCompany(params: {
   company: CompanyEntity;
   baseFxRateRial: number;
-  settings?: Pick<UserSettings, 'liquidityThresholds' | 'quadrantThresholds'>;
+  settings?: Pick<UserSettings, 'liquidityThresholds' | 'quadrantThresholds' | 'annualInflationRatePct'>;
 }): AnalyzedCompany {
   const { company, baseFxRateRial, settings } = params;
   const latest = company.statements[company.statements.length - 1];
@@ -32,7 +32,7 @@ export function analyzeCompany(params: {
     statements: company.statements,
     industry: company.industry,
     waccPct: company.valuationParams.waccPct,
-    inflationPct: company.valuationParams.inflationAssumptionPct,
+    inflationPct: settings?.annualInflationRatePct ?? company.valuationParams.inflationAssumptionPct,
     effectiveTaxRatePct: company.modelAssumptions.effectiveTaxRatePct,
   });
 

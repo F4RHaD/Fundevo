@@ -10,6 +10,7 @@ import {
 } from 'recharts';
 import { Calculator, Download, Printer, Save, Star } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { HelpTip } from '../components/HelpTip';
 import { formatMoney, formatNumber, formatPct, toPersianDigits, unitLabelFa } from '../domain/currency';
 import { formatJalaliDateTime } from '../domain/jalali';
 import { buildThreeStatementForecast } from '../domain/modeling';
@@ -288,7 +289,13 @@ export const CompanyDetailPage: React.FC = () => {
       {/* Executive Scorecard (Section 16 of Doc 2) */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-xs text-slate-500 dark:text-slate-400">نقدشوندگی (مرحله اول)</div>
+          <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+            <span>نقدشوندگی (مرحله اول)</span>
+            <HelpTip
+              title="امتیاز نقدشوندگی تاریخی"
+              description="بر اساس میانگین و میانه ارزش معاملات، گردش سهام شناور، روزهای صف قفل و اسپرد قیمتی در بازه‌های ۲۰ تا ۹۰ روزه محاسبه می‌شود. توقف یک‌روزه به تنهایی سهم را غیرنقدشونده نمی‌کند."
+            />
+          </div>
           <div className="mt-1 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
             {toPersianDigits(liquidity.score)} / ۱۰۰
           </div>
@@ -306,7 +313,13 @@ export const CompanyDetailPage: React.FC = () => {
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-xs text-slate-500 dark:text-slate-400">امتیاز کیفیت کسب‌وکار</div>
+          <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+            <span>امتیاز کیفیت کسب‌وکار</span>
+            <HelpTip
+              title="کیفیت بنیادی ۷ محوره"
+              description="میانگین وزنی بازده سرمایه (ROIC/ROE)، رشد، کیفیت سود و FCF، ترازنامه، مزیت رقابتی، تخصیص سرمایه و گزارش حسابرس."
+            />
+          </div>
           <div className="mt-1 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
             {toPersianDigits(quality.qualityScore)} / ۱۰۰
           </div>
@@ -326,7 +339,14 @@ export const CompanyDetailPage: React.FC = () => {
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-xs text-slate-500 dark:text-slate-400">حاشیه امنیت (MOS)</div>
+          <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+            <span>حاشیه امنیت (MOS)</span>
+            <HelpTip
+              title="حاشیه امنیت (Margin of Safety)"
+              description="درصد فاصله قیمت روز سهم تا ارزش ذاتی مدل‌شده."
+              directionHint="هرچه درصد مثبت و بالاتر باشد، سپر ایمنی سرمایه‌گذار بزرگ‌تر است."
+            />
+          </div>
           <div
             className={`mt-1 font-mono-num text-xl font-bold ${
               (liveValuation.marginOfSafetyPct ?? 0) >= 25
@@ -434,6 +454,37 @@ export const CompanyDetailPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* Valuation Trio Side-by-Side: DCF, Relative P/E, NAV/Book */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+                <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3 dark:border-teal-900/50 dark:bg-teal-950/30">
+                  <div className="flex items-center gap-1 text-teal-800 dark:text-teal-300 font-semibold">
+                    <span>ارزش ذاتی DCF</span>
+                    <HelpTip title="تنزیل جریان نقد آزاد (DCF)" description="ارزش فعلی جریان‌های نقدی آزاد ۵ سال آینده به علاوه ارزش پایانی پس از کسر بدهی خالص." />
+                  </div>
+                  <div className="mt-1 font-mono-num text-base font-bold text-teal-900 dark:text-teal-200">
+                    {formatMoney(liveValuation.dcfIntrinsicPerShareRial, unit)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-3 dark:border-sky-900/50 dark:bg-sky-950/30">
+                  <div className="flex items-center gap-1 text-sky-800 dark:text-sky-300 font-semibold">
+                    <span>ارزش P/E نسبی</span>
+                    <HelpTip title="ارزش‌گذاری P/E نسبی صنعت" description="حاصل‌ضرب سود نرمال‌شده هر سهم در میانه P/E شرکت‌های هم‌صنعت." />
+                  </div>
+                  <div className="mt-1 font-mono-num text-base font-bold text-sky-900 dark:text-sky-200">
+                    {formatMoney(liveValuation.peRelativePerShareRial, unit)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                  <div className="flex items-center gap-1 text-slate-700 dark:text-slate-300 font-semibold">
+                    <span>{liveValuation.navPerShareRial !== null ? 'NAV هر سهم' : 'ارزش دفتری (BVPS)'}</span>
+                    <HelpTip title="خالص ارزش دارایی‌ها (NAV / دفتری)" description="برای هلدینگ‌ها و سرمایه‌گذاری‌ها ارزش روز پرتفوی منهای بدهی با تخفیف؛ و برای تولیدی‌ها حقوق صاحبان سهام تقسیم بر تعداد سهام." />
+                  </div>
+                  <div className="mt-1 font-mono-num text-base font-bold text-slate-900 dark:text-slate-100">
+                    {formatMoney(liveValuation.navPerShareRial ?? liveValuation.bookValuePerShareRial, unit)}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
                   <div className="text-slate-500 dark:text-slate-400">ارزش بازار (Market Cap)</div>
@@ -460,20 +511,12 @@ export const CompanyDetailPage: React.FC = () => {
                   <div className="mt-1 font-mono-num font-bold">{formatNumber(liveValuation.evToEbitda, 2)}</div>
                 </div>
                 <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
-                  <div className="text-slate-500 dark:text-slate-400">ارزش DCF (هر سهم)</div>
-                  <div className="mt-1 font-mono-num font-bold text-teal-700 dark:text-teal-400">
-                    {formatMoney(liveValuation.dcfIntrinsicPerShareRial, unit)}
-                  </div>
+                  <div className="text-slate-500 dark:text-slate-400">بازده نقدی (Dividend Yield)</div>
+                  <div className="mt-1 font-mono-num font-bold">{formatPct(liveValuation.dividendYieldPct, 1)}</div>
                 </div>
-                {liveValuation.navPerShareRial !== null && (
-                  <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
-                    <div className="text-slate-500 dark:text-slate-400">NAV پس از تخفیف هلدینگ</div>
-                    <div className="mt-1 font-mono-num font-bold">{formatMoney(liveValuation.navPerShareRial, unit)}</div>
-                  </div>
-                )}
                 {liveValuation.sotpPerShareRial !== null && (
-                  <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950">
-                    <div className="text-slate-500 dark:text-slate-400">SOTP هر سهم</div>
+                  <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950 col-span-2">
+                    <div className="text-slate-500 dark:text-slate-400">ارزش‌گذاری مجموع اجزا (SOTP) هر سهم</div>
                     <div className="mt-1 font-mono-num font-bold">{formatMoney(liveValuation.sotpPerShareRial, unit)}</div>
                   </div>
                 )}
@@ -703,7 +746,47 @@ export const CompanyDetailPage: React.FC = () => {
       {/* TAB 3: STATEMENTS & EARNINGS QUALITY */}
       {activeTab === 'STATEMENTS' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="text-xs text-slate-500 dark:text-slate-400">رشد ۳ ساله فروش (اسمی)</div>
+              <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
+                {formatPct(ratios.revenueCagr3yPct, 1, true)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                تعدیل با تورم: {formatPct(ratios.realRevenueGrowthPct, 1, true)}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="text-xs text-slate-500 dark:text-slate-400">رشد ۳ ساله سود عملیاتی</div>
+              <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
+                {formatPct(ratios.operatingIncomeCagr3yPct, 1, true)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                حاشیه خالص تغییر: {formatPct(ratios.netMarginDeltaPct, 1, true)}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="text-xs text-slate-500 dark:text-slate-400">رشد ۳ ساله سود خالص (اسمی)</div>
+              <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
+                {formatPct(ratios.netIncomeCagr3yPct, 1, true)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                تعدیل با تورم: {formatPct(ratios.realNetIncomeGrowthPct, 1, true)}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="text-xs text-slate-500 dark:text-slate-400">رشد ۳ ساله EPS / CFO</div>
+              <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
+                {formatPct(ratios.epsGrowth3yPct, 1, true)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                رشد CFO: {formatPct(ratios.cfoGrowth3yPct, 1, true)}
+              </div>
+            </div>
+
             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
               <div className="text-xs text-slate-500 dark:text-slate-400">ROIC / ROE</div>
               <div className="mt-1 font-mono-num text-lg font-bold">
@@ -713,22 +796,13 @@ export const CompanyDetailPage: React.FC = () => {
                 ممیزی فرمول ROIC
               </button>
             </div>
+
             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-              <div className="text-xs text-slate-500 dark:text-slate-400">نرخ تبدیل نقدی (CFO/NI)</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">کیفیت سود و بدهی</div>
               <div className="mt-1 font-mono-num text-lg font-bold">{formatNumber(ratios.cfoToNetIncome, 2)}</div>
-              <button type="button" onClick={() => setAuditFormulaKey('CASH_CONVERSION')} className="mt-1 text-[11px] text-teal-700 hover:underline dark:text-teal-400">
-                ممیزی فرمول
-              </button>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-              <div className="text-xs text-slate-500 dark:text-slate-400">رشد واقعی فروش (تعدیل تورمی)</div>
-              <div className="mt-1 font-mono-num text-lg font-bold">{formatPct(ratios.realRevenueGrowthPct, 1, true)}</div>
-              <div className="mt-1 text-[11px] text-slate-500">CAGR ۳ ساله اسمی: {formatPct(ratios.revenueCagr3yPct, 1)}</div>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-              <div className="text-xs text-slate-500 dark:text-slate-400">چرخه تبدیل نقد (CCC)</div>
-              <div className="mt-1 font-mono-num text-lg font-bold">{ratios.cccDays !== null ? `${formatNumber(ratios.cccDays, 0)} روز` : 'ناموجود'}</div>
-              <div className="mt-1 text-[11px] text-slate-500">D/E: {formatNumber(ratios.debtToEquity, 2)}</div>
+              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                تغییر نسبت بدهی: {formatPct(ratios.debtRatioDeltaPct, 1, true)}
+              </div>
             </div>
           </div>
 
@@ -791,7 +865,7 @@ export const CompanyDetailPage: React.FC = () => {
                   <XAxis type="number" domain={[0, 100]} tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
                   <YAxis type="category" dataKey="name" width={115} tick={{ fontSize: 11 }} />
                   <Tooltip formatter={(val) => [formatNumber(Number(val ?? 0), 0), 'امتیاز']} />
-                  <Bar dataKey="val" fill="#0f766e" radius={[0, 4, 4, 0]} />
+                  <Bar dataKey="val" fill="#0f766e" radius={[0, 4, 4, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

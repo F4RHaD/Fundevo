@@ -23,6 +23,11 @@ export function unitLabelFa(unit: CurrencyUnit): string {
   return unit === 'TOMAN' ? 'تومان' : 'ریال';
 }
 
+export function rialToHemmat(amountRial: number | string): Decimal {
+  // ۱ همت = ۱٬۰۰۰ میلیارد تومان = ۱۰^۱۲ تومان = ۱۰^۱۳ ریال
+  return new Decimal(amountRial || 0).div('10000000000000');
+}
+
 export function formatMoney(
   amountRial: number | null | undefined,
   unit: CurrencyUnit,
@@ -35,32 +40,55 @@ export function formatMoney(
   if (amountRial === null || amountRial === undefined || !Number.isFinite(amountRial)) {
     return 'ناموجود';
   }
-  const decimals = options?.decimals ?? 0;
   const includeUnit = options?.includeUnit ?? true;
   const val = rialToDisplayAmount(amountRial, unit);
   const abs = val.abs();
 
   if (options?.compact) {
-    // Express large Iranian capital market figures clearly in هزار میلیارد (همت) or میلیارد
-    const oneTrillion = new Decimal('1000000000000'); // 10^12 (هزار میلیارد)
-    const oneBillion = new Decimal('1000000000');     // 10^9 (میلیارد)
-    const oneMillion = new Decimal('1000000');        // 10^6 (میلیون)
+    if (unit === 'TOMAN') {
+      const oneHemmatToman = new Decimal('1000000000000'); // 10^12 Toman = ۱ همت
+      const oneBillion = new Decimal('1000000000');        // 10^9 Toman = ۱ میلیارد تومان
+      const oneMillion = new Decimal('1000000');           // 10^6 Toman = ۱ میلیون تومان
 
-    if (abs.gte(oneTrillion)) {
-      const scaled = val.div(oneTrillion).toFixed(2);
-      return `${formatNumberStr(scaled)} همت${includeUnit ? ` ${unitLabelFa(unit)}` : ''}`;
-    }
-    if (abs.gte(oneBillion)) {
-      const scaled = val.div(oneBillion).toFixed(1);
-      return `${formatNumberStr(scaled)} میلیارد${includeUnit ? ` ${unitLabelFa(unit)}` : ''}`;
-    }
-    if (abs.gte(oneMillion)) {
-      const scaled = val.div(oneMillion).toFixed(1);
-      return `${formatNumberStr(scaled)} میلیون${includeUnit ? ` ${unitLabelFa(unit)}` : ''}`;
+      if (abs.gte(oneHemmatToman)) {
+        const scaledDec = val.div(oneHemmatToman);
+        const dp = scaledDec.abs().gte(100) ? 0 : 1;
+        return `${formatNumberStr(scaledDec.toFixed(dp))} همت`;
+      }
+      if (abs.gte(oneBillion)) {
+        const scaledDec = val.div(oneBillion);
+        const dp = scaledDec.abs().gte(10) ? 0 : 1;
+        return `${formatNumberStr(scaledDec.toFixed(dp))} میلیارد${includeUnit ? ' تومان' : ''}`;
+      }
+      if (abs.gte(oneMillion)) {
+        const scaledDec = val.div(oneMillion);
+        return `${formatNumberStr(scaledDec.toFixed(0))} میلیون${includeUnit ? ' تومان' : ''}`;
+      }
+    } else {
+      // unit === 'RIAL': NEVER say "همت ریال"; express cleanly in هزار میلیارد ریال / میلیارد ریال / میلیون ریال
+      const oneTrillionRial = new Decimal('1000000000000'); // 10^12 Rial
+      const oneBillionRial = new Decimal('1000000000');     // 10^9 Rial
+      const oneMillionRial = new Decimal('1000000');        // 10^6 Rial
+
+      if (abs.gte(oneTrillionRial)) {
+        const scaledDec = val.div(oneTrillionRial);
+        const dp = scaledDec.abs().gte(100) ? 0 : 1;
+        return `${formatNumberStr(scaledDec.toFixed(dp))} هزار میلیارد${includeUnit ? ' ریال' : ''}`;
+      }
+      if (abs.gte(oneBillionRial)) {
+        const scaledDec = val.div(oneBillionRial);
+        const dp = scaledDec.abs().gte(10) ? 0 : 1;
+        return `${formatNumberStr(scaledDec.toFixed(dp))} میلیارد${includeUnit ? ' ریال' : ''}`;
+      }
+      if (abs.gte(oneMillionRial)) {
+        const scaledDec = val.div(oneMillionRial);
+        return `${formatNumberStr(scaledDec.toFixed(0))} میلیون${includeUnit ? ' ریال' : ''}`;
+      }
     }
   }
 
-  const fixed = val.toFixed(decimals);
+  // Standard Iranian currency display strictly has NO decimals (Rial and Toman are integer units)
+  const fixed = val.toFixed(0);
   return `${formatNumberStr(fixed)}${includeUnit ? ` ${unitLabelFa(unit)}` : ''}`;
 }
 

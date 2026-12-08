@@ -123,8 +123,32 @@ export function computeRatios(params: {
 
   const revenueCagr3yPct =
     stmts.length >= 2 ? computeCAGR(oldest.revenue, curr.revenue, yearsSpan) : null;
+  const operatingIncomeCagr3yPct =
+    stmts.length >= 2 ? computeCAGR(oldest.operatingIncome, curr.operatingIncome, yearsSpan) : null;
   const netIncomeCagr3yPct =
     stmts.length >= 2 ? computeCAGR(oldest.netIncomeAttributableToParent, curr.netIncomeAttributableToParent, yearsSpan) : null;
+
+  const oldestEps =
+    oldest.sharesOutstanding > 0 ? oldest.netIncomeAttributableToParent / oldest.sharesOutstanding : 0;
+  const currEps =
+    curr.sharesOutstanding > 0 ? curr.netIncomeAttributableToParent / curr.sharesOutstanding : 0;
+  const epsGrowth3yPct =
+    stmts.length >= 2 ? computeCAGR(oldestEps, currEps, yearsSpan) : null;
+  const cfoGrowth3yPct =
+    stmts.length >= 2 ? computeCAGR(oldest.cfo, curr.cfo, yearsSpan) : null;
+
+  const oldestNetMargin = oldest.revenue > 0 ? (oldest.netIncome / oldest.revenue) * 100 : null;
+  const netMarginDeltaPct =
+    stmts.length >= 2 && netMarginPct !== null && oldestNetMargin !== null
+      ? Number((netMarginPct - oldestNetMargin).toFixed(2))
+      : null;
+
+  const oldestDebtRatio = oldest.totalAssets > 0 ? (oldest.totalLiabilities / oldest.totalAssets) * 100 : null;
+  const currDebtRatio = curr.totalAssets > 0 ? (curr.totalLiabilities / curr.totalAssets) * 100 : null;
+  const debtRatioDeltaPct =
+    stmts.length >= 2 && currDebtRatio !== null && oldestDebtRatio !== null
+      ? Number((currDebtRatio - oldestDebtRatio).toFixed(2))
+      : null;
 
   const lastYearRevGrowthPct =
     prev.revenue > 0 ? ((curr.revenue - prev.revenue) / prev.revenue) * 100 : null;
@@ -268,7 +292,13 @@ export function computeRatios(params: {
     normalizedNetIncomeRial,
     nonRecurringAdjustmentRial,
     revenueCagr3yPct: revenueCagr3yPct !== null ? Number(revenueCagr3yPct.toFixed(1)) : null,
+    operatingIncomeCagr3yPct:
+      operatingIncomeCagr3yPct !== null ? Number(operatingIncomeCagr3yPct.toFixed(1)) : null,
     netIncomeCagr3yPct: netIncomeCagr3yPct !== null ? Number(netIncomeCagr3yPct.toFixed(1)) : null,
+    epsGrowth3yPct: epsGrowth3yPct !== null ? Number(epsGrowth3yPct.toFixed(1)) : null,
+    cfoGrowth3yPct: cfoGrowth3yPct !== null ? Number(cfoGrowth3yPct.toFixed(1)) : null,
+    netMarginDeltaPct,
+    debtRatioDeltaPct,
     realRevenueGrowthPct: realRevenueGrowthPct !== null ? Number(realRevenueGrowthPct.toFixed(1)) : null,
     realNetIncomeGrowthPct: realNetIncomeGrowthPct !== null ? Number(realNetIncomeGrowthPct.toFixed(1)) : null,
     cfoToNetIncome,

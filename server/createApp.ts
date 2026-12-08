@@ -4,8 +4,10 @@ import {
   provisionCompanyFromUniverse,
   syncAssetBenchmarks,
   syncExchangeRateAdapters,
+  syncGoldMacroAdapters,
   syncMarketDataAdapters,
   syncMarketUniverseFromTsetmc,
+  syncTsetmcLiveOverviewAndClientType,
 } from './adapters/marketAdapters';
 import { analyzeCompany } from '../src/domain/analyzer';
 import { computeMarketStatus, toJalali } from '../src/domain/jalali';
@@ -51,10 +53,13 @@ export function buildBootstrapPayload() {
       settings: {
         liquidityThresholds: settings.liquidityThresholds,
         quadrantThresholds: settings.quadrantThresholds,
+        annualInflationRatePct: settings.annualInflationRatePct,
       },
     })
   );
 
+  const liveMkt = db.getLiveMarketSnapshot();
+  const goldMacro = db.getGoldMacroSnapshot();
   const latestMkt = marketHistory[marketHistory.length - 1];
   const samplePE = computeAggregateMarketPE(
     companies.map((c) => {
@@ -67,9 +72,36 @@ export function buildBootstrapPayload() {
     })
   );
 
-  const totalMarketCapRial = latestMkt
-    ? latestMkt.bourseCapRial + latestMkt.farabourseCapRial
-    : samplePE.totalMarketCapRial;
+  // Live Cap-Weighted P/E fallback computed directly across MarketUniverse EPS rows if liveMkt wasn't yet cached
+  let uniCapForPE = 0;
+  let uniNiForPE = 0;
+  let uniProfCapForPE = 0;
+  let uniProfNiForPE = 0;
+  if (marketUniverse.length > 50) {
+    for (const s of marketUniverse) {
+      if (s.eps !== null && s.sharesOutstanding > 0 && s.marketCapRial > 0) {
+        const netInc = s.eps * s.sharesOutstanding;
+        uniCapForPE += s.marketCapRial;
+        uniNiForPE += netInc;
+        if (netInc > 0) {
+          uniProfCapForPE += s.marketCapRial;
+          uniProfNiForPE += netInc;
+        }
+      }
+    }
+  }
+  const universeCapPE = uniNiForPE > 0 ? Number((uniCapForPE / uniNiForPE).toFixed(2)) : null;
+  const universeExLossPE = uniProfNiForPE > 0 ? Number((uniProfCapForPE / uniProfNiForPE).toFixed(2)) : null;
+
+  const bourseCapRial =
+    liveMkt?.bourseCapRial && liveMkt.bourseCapRial > 0
+      ? liveMkt.bourseCapRial
+      : latestMkt?.bourseCapRial ?? Math.round((samplePE.totalMarketCapRial || 0) * 0.79);
+  const farabourseCapRial =
+    liveMkt?.farabourseCapRial && liveMkt.farabourseCapRial > 0
+      ? liveMkt.farabourseCapRial
+      : latestMkt?.farabourseCapRial ?? Math.round((samplePE.totalMarketCapRial || 0) * 0.21);
+  const totalMarketCapRial = bourseCapRial + farabourseCapRial;
 
   const freeUsdRate = latestFreeUsd?.rateValueRial ?? null;
   const centerUsdRate = latestCenterRemittance?.rateValueRial ?? null;
@@ -101,33 +133,54 @@ export function buildBootstrapPayload() {
   const latestTedpixSeries = assetSeries.find((s) => s.id === 'tedpix');
   const latestEwSeries = assetSeries.find((s) => s.id === 'equal_weighted');
   const currentTedpix =
+    (liveMkt?.tedpix && liveMkt.tedpix > 100_000 ? liveMkt.tedpix : null) ??
     latestTedpixSeries?.points[latestTedpixSeries.points.length - 1]?.value ??
     latestMkt?.tedpix ??
     9_824_015;
   const currentEqualWeighted =
+    (liveMkt?.equalWeightedIndex && liveMkt.equalWeightedIndex > 100_000 ? liveMkt.equalWeightedIndex : null) ??
     latestEwSeries?.points[latestEwSeries.points.length - 1]?.value ??
     latestMkt?.equalWeighted ??
     2_932_998;
+
+  const dailyTradingValueRial =
+    (liveMkt?.dailyTradingValueRial && liveMkt.dailyTradingValueRial > 0
+      ? liveMkt.dailyTradingValueRial
+      : null) ??
+    (marketUniverse.length > 50
+      ? marketUniverse.reduce((s, x) => s + (x.dailyValueRial || 0), 0)
+      : null) ??
+    latestMkt?.dailyValueRial ??
+    245_000_000_000_000;
+
+  const retailBuyValueRial = liveMkt?.retailBuyValueRial ?? 0;
+  const retailSellValueRial = liveMkt?.retailSellValueRial ?? 0;
+  const retailTradingValueRial =
+    retailBuyValueRial > 0 || retailSellValueRial > 0
+      ? Math.round((retailBuyValueRial + retailSellValueRial) / 2)
+      : Math.round(dailyTradingValueRial * 0.72);
+  const retailNetMoneyFlowRial =
+    liveMkt?.retailNetMoneyFlowRial ?? latestMkt?.retailNetFlowRial ?? 6_120_000_000_000;
 
   return {
     settings,
     holidays,
     marketStatus,
     marketOverview: {
-      bourseCapRial: latestMkt?.bourseCapRial ?? Math.round(totalMarketCapRial * 0.79),
-      farabourseCapRial: latestMkt?.farabourseCapRial ?? Math.round(totalMarketCapRial * 0.21),
+      bourseCapRial,
+      farabourseCapRial,
       totalMarketCapRial,
       dollarizedFreeUsd: computeDollarizedMarketCap(totalMarketCapRial, freeUsdRate),
       dollarizedCenterUsd: computeDollarizedMarketCap(totalMarketCapRial, centerUsdRate),
-      dailyTradingValueRial: latestMkt?.dailyValueRial ?? 245_000_000_000_000,
+      dailyTradingValueRial,
       avg30dTradingValueRial: 212_800_000_000_000,
       listedCompaniesCount: marketUniverse.length > 50 ? marketUniverse.length : 773,
       activeSymbolsCount:
         marketUniverse.length > 50
           ? marketUniverse.filter((s) => s.queueStatus !== 'HALTED').length
           : 639,
-      aggregatePE: latestMkt?.marketPE ?? samplePE.aggregatePE,
-      exLossPE: latestMkt?.exLossPE ?? samplePE.exLossPE,
+      aggregatePE: liveMkt?.capWeightedPE ?? universeCapPE ?? latestMkt?.marketPE ?? samplePE.aggregatePE,
+      exLossPE: liveMkt?.exLossCapWeightedPE ?? universeExLossPE ?? latestMkt?.exLossPE ?? samplePE.exLossPE,
       historical5yAvgPE: 7.45,
       historical10yAvgPE: 8.15,
       forwardMarketPE: 5.4,
@@ -135,11 +188,16 @@ export function buildBootstrapPayload() {
       marketCapToGdpPct: 41.8,
       sampleUniversePE: samplePE,
       tedpix: currentTedpix,
-      tedpixDailyChangePct: 1.18,
+      tedpixDailyChangePct: liveMkt?.tedpixDailyChangePct ?? 1.18,
       equalWeightedIndex: currentEqualWeighted,
-      equalWeightedDailyChangePct: 0.74,
-      retailTradingValueRial: 184_000_000_000_000,
-      retailNetMoneyFlowRial: latestMkt?.retailNetFlowRial ?? 6_120_000_000_000,
+      equalWeightedDailyChangePct: liveMkt?.equalWeightedDailyChangePct ?? 0.74,
+      retailTradingValueRial,
+      retailBuyValueRial,
+      retailSellValueRial,
+      retailNetMoneyFlowRial,
+      retailBuyPerCapitaRial: liveMkt?.retailBuyPerCapitaRial ?? null,
+      retailSellPerCapitaRial: liveMkt?.retailSellPerCapitaRial ?? null,
+      buyerToSellerPowerRatio: liveMkt?.buyerToSellerPowerRatio ?? null,
       positiveSymbolsCount:
         marketUniverse.length > 50
           ? marketUniverse.filter((s) => s.dailyChangePct > 0).length
@@ -151,15 +209,17 @@ export function buildBootstrapPayload() {
       buyQueuesCount:
         marketUniverse.length > 50
           ? marketUniverse.filter((s) => s.queueStatus === 'BUY_QUEUE').length
-          : 64,
+          : liveMkt?.buyQueuesCount ?? 64,
       sellQueuesCount:
         marketUniverse.length > 50
           ? marketUniverse.filter((s) => s.queueStatus === 'SELL_QUEUE').length
-          : 31,
-      buyQueuesValueRial: 14_200_000_000_000,
-      sellQueuesValueRial: 6_800_000_000_000,
+          : liveMkt?.sellQueuesCount ?? 31,
+      buyQueuesValueRial: liveMkt?.buyQueuesValueRial ?? 14_200_000_000_000,
+      sellQueuesValueRial: liveMkt?.sellQueuesValueRial ?? 6_800_000_000_000,
       aboveMa50Pct: 62.4,
       aboveMa200Pct: 54.8,
+      peSourceNote: liveMkt?.peSourceNote,
+      lastLiveSyncAt: liveMkt?.updatedAt ?? null,
     },
     marketHistory,
     exchangeRates,
@@ -177,12 +237,53 @@ export function buildBootstrapPayload() {
     portfolio,
     screenerFilters,
     syncLogs,
+    goldMacro,
   };
+}
+
+let lastAutoSyncAttemptAt = 0;
+let activeAutoSyncPromise: Promise<void> | null = null;
+const AUTO_SYNC_COOLDOWN_MS = 5 * 60_000;
+
+export function triggerBackgroundAutoSyncIfStale(force = false) {
+  if (process.env.DISABLE_STARTUP_AUTO_SYNC === '1') return;
+  const now = Date.now();
+  if (activeAutoSyncPromise) return;
+  if (!force && now - lastAutoSyncAttemptAt < AUTO_SYNC_COOLDOWN_MS) return;
+
+  const liveMkt = db.getLiveMarketSnapshot();
+  const isStale =
+    force ||
+    !liveMkt ||
+    !liveMkt.updatedAt ||
+    now - new Date(liveMkt.updatedAt).getTime() > AUTO_SYNC_COOLDOWN_MS;
+
+  if (!isStale) return;
+
+  lastAutoSyncAttemptAt = now;
+  activeAutoSyncPromise = (async () => {
+    try {
+      await syncExchangeRateAdapters();
+      const uni = await syncMarketUniverseFromTsetmc();
+      await syncTsetmcLiveOverviewAndClientType({
+        buyQueuesValueRial: uni.buyQueuesValueRial,
+        sellQueuesValueRial: uni.sellQueuesValueRial,
+      });
+      await syncGoldMacroAdapters();
+    } catch {
+      // Fail gracefully without interrupting server responsiveness
+    } finally {
+      activeAutoSyncPromise = null;
+    }
+  })();
 }
 
 export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '10mb' }));
+
+  // Trigger non-blocking background live refresh after startup
+  setTimeout(() => triggerBackgroundAutoSyncIfStale(false), 1200);
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'fundevo-backend' });
@@ -190,6 +291,7 @@ export function createApiApp() {
 
   app.get('/api/bootstrap', (_req, res) => {
     try {
+      triggerBackgroundAutoSyncIfStale(false);
       res.json(buildBootstrapPayload());
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خطای داخلی سرور' });
@@ -352,9 +454,50 @@ export function createApiApp() {
   app.post('/api/universe/sync', async (_req, res) => {
     try {
       const result = await syncMarketUniverseFromTsetmc();
+      await syncTsetmcLiveOverviewAndClientType({
+        buyQueuesValueRial: result.buyQueuesValueRial,
+        sellQueuesValueRial: result.sellQueuesValueRial,
+      });
       res.json({ ok: true, result, data: buildBootstrapPayload() });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در همگام‌سازی لیست بورس' });
+    }
+  });
+
+  app.post('/api/gold-macro/sync', async (_req, res) => {
+    try {
+      const goldMacro = await syncGoldMacroAdapters();
+      res.json({ ok: true, goldMacro, data: buildBootstrapPayload() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در به‌روزرسانی طلا و اقتصاد کلان' });
+    }
+  });
+
+  app.post('/api/gold-macro/manual', (req, res) => {
+    try {
+      const { goldEtfFlowBillionUsd, centralBankDemandTonnesAnnual } = req.body as {
+        goldEtfFlowBillionUsd?: number;
+        centralBankDemandTonnesAnnual?: number;
+      };
+      const prev = db.getGoldMacroSnapshot();
+      const next = {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        goldEtfFlowBillionUsd:
+          typeof goldEtfFlowBillionUsd === 'number' && Number.isFinite(goldEtfFlowBillionUsd)
+            ? goldEtfFlowBillionUsd
+            : prev.goldEtfFlowBillionUsd,
+        centralBankDemandTonnesAnnual:
+          typeof centralBankDemandTonnesAnnual === 'number' &&
+          Number.isFinite(centralBankDemandTonnesAnnual) &&
+          centralBankDemandTonnesAnnual >= 0
+            ? centralBankDemandTonnesAnnual
+            : prev.centralBankDemandTonnesAnnual,
+      };
+      db.saveGoldMacroSnapshot(next);
+      res.json({ ok: true, goldMacro: next });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در ذخیره مفروضات کلان طلا' });
     }
   });
 
@@ -380,19 +523,52 @@ export function createApiApp() {
     try {
       const { companyId, insCode } = req.body as { companyId?: string; insCode?: string };
       let targetId = companyId;
+      let wasNewlyProvisioned = false;
+      let targetCompany: CompanyEntity | null = null;
+
       if (insCode) {
-        const comp = await provisionCompanyFromUniverse(insCode, false);
-        if (comp) targetId = comp.id;
-      } else if (targetId && !db.getCompanyById(targetId)) {
-        const comp = await provisionCompanyFromUniverse(targetId, false);
-        if (comp) targetId = comp.id;
+        const cleanIns = insCode.startsWith('uni-') ? insCode.slice(4) : insCode;
+        const already = db
+          .getCompanies()
+          .find((c) => c.tsetmcInsCode === cleanIns || c.id === `uni-${cleanIns}`);
+        const comp = already ?? (await provisionCompanyFromUniverse(insCode, false));
+        if (comp) {
+          targetId = comp.id;
+          targetCompany = comp;
+          wasNewlyProvisioned = !already;
+        }
+      } else if (targetId) {
+        const already = db.getCompanyById(targetId);
+        const comp = already ?? (await provisionCompanyFromUniverse(targetId, false));
+        if (comp) {
+          targetId = comp.id;
+          targetCompany = comp;
+          wasNewlyProvisioned = !already;
+        }
       }
+
       if (!targetId) {
         res.status(400).json({ error: 'شناسه شرکت یا کد نماد الزامی است' });
         return;
       }
-      db.toggleWatchlist(targetId);
-      res.json({ ok: true, companyId: targetId, data: buildBootstrapPayload() });
+      const watchlist = db.toggleWatchlist(targetId);
+      let addedAnalyzedCompany = null;
+      if (wasNewlyProvisioned && targetCompany) {
+        const settings = db.getSettings();
+        const rates = db.getExchangeRates();
+        const freeUsd = rates.find((r) => r.rateType === 'FREE_MARKET_USD')?.rateValueRial;
+        const centerUsd = rates.find((r) => r.rateType === 'CENTER_REMITTANCE_USD')?.rateValueRial ?? 1_995_239;
+        addedAnalyzedCompany = analyzeCompany({
+          company: targetCompany,
+          baseFxRateRial: targetCompany.fxTypePreference === 'FREE_MARKET_USD' ? freeUsd ?? centerUsd : centerUsd,
+          settings: {
+            liquidityThresholds: settings.liquidityThresholds,
+            quadrantThresholds: settings.quadrantThresholds,
+            annualInflationRatePct: settings.annualInflationRatePct,
+          },
+        });
+      }
+      res.json({ ok: true, companyId: targetId, watchlist, addedAnalyzedCompany });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در فهرست پیگیری' });
     }
