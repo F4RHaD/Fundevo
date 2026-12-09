@@ -1,0 +1,162 @@
+name: Build Setup & Portable Desktop App
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify Tests, Lint & Standalone Bundle
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: meta
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - run: npm install --legacy-peer-deps
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build:desktop
+      - name: Verify Standalone CJS Server Bundle
+        run: |
+          mkdir -p /tmp/isolated-smoke/dist
+          cp -r dist/* /tmp/isolated-smoke/dist/
+          cp dist-electron/server.cjs /tmp/isolated-smoke/server.cjs
+          node -e '
+            const { startDesktopServer } = require("/tmp/isolated-smoke/server.cjs");
+            (async () => {
+              const { server, port } = await startDesktopServer({
+                port: 0,
+                host: "127.0.0.1",
+                distDir: "/tmp/isolated-smoke/dist",
+                dbPath: "/tmp/isolated-smoke/test.db",
+              });
+              const h = await fetch("http://127.0.0.1:" + port + "/api/health").then(r => r.json());
+              const b = await fetch("http://127.0.0.1:" + port + "/api/bootstrap").then(r => r.json());
+              const html = await fetch("http://127.0.0.1:" + port + "/").then(r => r.text());
+              if (!h.ok || !Array.isArray(b.analyzedCompanies) || !Array.isArray(b.marketUniverse) || b.marketUniverse.length < 700 || !html.includes("Fundevo")) {
+                throw new Error("Standalone server verification failed");
+              }
+              console.log("Verified standalone CJS server on port", port, "models:", b.analyzedCompanies.length, "universe:", b.marketUniverse.length);
+              server.close();
+            })();
+          '
+
+  build-windows:
+    name: Build Windows Setup & Portable
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --legacy-peer-deps
+      - name: Build Windows Setup (NSIS) & Portable (ZIP + EXE)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run pack:win
+      - name: Smoke Test Packaged Windows Executable (Fundevo.exe)
+        shell: powershell
+        run: |
+          $env:FUNDEVO_SMOKE_TEST = '1'
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'fundevo-smoke-data'
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          $env:FUNDEVO_DATA_DIR = $smokeDir
+          $logPath = Join-Path $smokeDir 'desktop-startup.log'
+          $proc = Start-Process -FilePath ".\release\win-unpacked\Fundevo.exe" -PassThru
+          $deadline = (Get-Date).AddSeconds(35)
+          while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $proc.HasExited) {
+            $proc.Kill()
+            if (Test-Path $logPath) { Get-Content $logPath }
+            throw "Fundevo.exe smoke test timed out after 35s"
+          }
+          $proc.WaitForExit()
+          if (Test-Path $logPath) {
+            Get-Content $logPath
+          } else {
+            throw "desktop-startup.log was not created"
+          }
+          $passed = Select-String -Path $logPath -Pattern 'SMOKE_TEST_PASSED' -Quiet
+          $exitCode = $proc.ExitCode
+          if (-not $passed) {
+            throw "SMOKE_TEST_PASSED marker missing in desktop-startup.log (exitCode=$exitCode)"
+          }
+          if ($null -ne $exitCode -and $exitCode -ne 0) {
+            throw "Fundevo.exe exited with code $exitCode"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fundevo-Windows-Builds
+          path: |
+            release/Fundevo-Setup-*.exe
+            release/Fundevo-Portable-*.exe
+            release/Fundevo-Portable-*.zip
+
+  build-linux:
+    name: Build Linux Portable (.AppImage)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --legacy-peer-deps
+      - name: Build Linux Portable
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run pack:linux
+      - name: Smoke Test Packaged Linux Unpacked Binary
+        run: |
+          mkdir -p /tmp/linux-smoke-data
+          FUNDEVO_SMOKE_TEST=1 FUNDEVO_DATA_DIR=/tmp/linux-smoke-data xvfb-run -a ./release/linux-unpacked/fundevo --no-sandbox
+          cat /tmp/linux-smoke-data/desktop-startup.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fundevo-Linux-Builds
+          path: release/*.AppImage
+
+  publish-release:
+    name: Publish Desktop Release
+    needs: [verify, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', needs.verify.outputs.version) }}
+          name: Fundevo Desktop v${{ needs.verify.outputs.version }}
+          body: |
+            نسخه دسکتاپ **Fundevo v${{ needs.verify.outputs.version }}** (تحلیل بنیادی، کیفیت کسب‌وکار، ارزش‌گذاری ذاتی و رصد کلان بورس ایران):
+
+            ### ویندوز (Windows x64)
+            - **نسخه نصبی سریع (توصیه‌شده)**: `Fundevo-Setup-${{ needs.verify.outputs.version }}-win-x64.exe` (اجرای آنی بدون تاخیر اکسترکت)
+            - **نسخه پرتابل پوشه‌ای سریع (توصیه‌شده برای پرتابل)**: `Fundevo-Portable-${{ needs.verify.outputs.version }}-win-x64.zip` — پس از اکسترکت یک‌بار برای همیشه، `Fundevo.exe` بلافاصله و در کمتر از ۱ ثانیه باز می‌شود.
+            - **نسخه پرتابل تک‌فایل**: `Fundevo-Portable-${{ needs.verify.outputs.version }}-win-x64.exe` (توجه: نسخه تک‌فایل در هر بار اجرا ابتدا فایل‌ها را در پوشه Temp باز می‌کند و ممکن است چند ثانیه مکث اولیه داشته باشد).
+
+            ### لینوکس (Linux x86_64)
+            - **نسخه پرتابل AppImage**: `Fundevo-Portable-${{ needs.verify.outputs.version }}-linux-x86_64.AppImage`
+          files: |
+            artifacts/Fundevo-Windows-Builds/*
+            artifacts/Fundevo-Linux-Builds/*
+          prerelease: false
+          make_latest: true

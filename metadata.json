@@ -1,0 +1,6 @@
+{
+  "name": "Fundevo — تحلیل بنیادی و سرمایه‌گذاری ارزش‌محور بورس ایران",
+  "description": "نرم‌افزار دسکتاپ تحلیل بنیادی، غربالگری نقدشوندگی، مدل‌سازی مالی چندساله، ارزش‌گذاری و مدیریت سرمایه‌گذاری بلندمدت در بازار سرمایه ایران",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
