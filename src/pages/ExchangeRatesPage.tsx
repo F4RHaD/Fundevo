@@ -1,7 +1,19 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import {
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { RefreshCw, Download, Plus } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { DataFreshnessBadge } from '../components/DataFreshnessBadge';
 import { SettingsSubNav } from '../components/SettingsSubNav';
+import { WidgetCard } from '../components/WidgetCard';
 import {
   displayAmountToRial,
   formatMoney,
@@ -9,7 +21,7 @@ import {
   toPersianDigits,
   unitLabelFa,
 } from '../domain/currency';
-import { formatJalaliDateTime } from '../domain/jalali';
+import { formatJalaliDate, formatJalaliDateTime } from '../domain/jalali';
 import type { ExchangeRateType } from '../domain/types';
 import { exportMetadataHeader, exportRowsToCsv, exportRowsToExcel, moneyExportValue } from '../utils/exporters';
 
@@ -33,6 +45,19 @@ export const ExchangeRatesPage: React.FC = () => {
   if (!data) return null;
   const unit = data.settings.currencyUnit;
   const { latestRates, exchangeRates, fxAlerts } = data;
+
+  const fxChartRows = useMemo(() => {
+    const byDate = new Map<string, { date: string; jalali: string; freeUsd?: number; centerUsd?: number }>();
+    const asc = [...exchangeRates].sort((a, b) => a.observedAt.localeCompare(b.observedAt));
+    for (const r of asc) {
+      const d = r.observedAt.slice(0, 10);
+      const row = byDate.get(d) ?? { date: d, jalali: formatJalaliDate(d) };
+      if (r.rateType === 'FREE_MARKET_USD') row.freeUsd = Number(rialToDisplayAmount(r.rateValueRial, unit).toFixed(0));
+      if (r.rateType === 'CENTER_REMITTANCE_USD') row.centerUsd = Number(rialToDisplayAmount(r.rateValueRial, unit).toFixed(0));
+      byDate.set(d, row);
+    }
+    return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+  }, [exchangeRates, unit]);
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -144,58 +169,123 @@ export const ExchangeRatesPage: React.FC = () => {
         </div>
       )}
 
-      {/* Independent Status Cards */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <div className="glass-panel rounded-2xl border p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            دلار آزاد (Tabloo / Iran-Market)
+      {/* Independent Status Cards wrapped in WidgetCard */}
+      <WidgetCard
+        widgetId="fx-rates-overview"
+        title="نرخ‌های مرجع دلار و شکاف ارزی"
+        subtitle="تفکیک دلار آزاد، حواله و اسکناس مرکز مبادله"
+      >
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800/80 dark:bg-slate-950/45">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                دلار آزاد (Tabloo / Iran-Market)
+              </span>
+              <DataFreshnessBadge
+                observedAt={latestRates.freeUsd?.observedAt}
+                label="دلار آزاد"
+                source={latestRates.freeUsd?.source}
+              />
+            </div>
+            <div className="mt-2 font-mono-num text-2xl font-bold text-teal-700 dark:text-teal-400">
+              {latestRates.freeUsd ? formatMoney(latestRates.freeUsd.rateValueRial, unit) : 'ناموجود'}
+            </div>
+            <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              منبع: {latestRates.freeUsd?.source ?? 'ثبت‌نشده'}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              مشاهده: {formatJalaliDateTime(latestRates.freeUsd?.observedAt)} ·{' '}
+              {latestRates.freeUsd?.isManual ? 'ثبت دستی' : 'دریافت آداپتر'}
+            </div>
           </div>
-          <div className="mt-2 font-mono-num text-2xl font-bold text-teal-700 dark:text-teal-400">
-            {latestRates.freeUsd ? formatMoney(latestRates.freeUsd.rateValueRial, unit) : 'ناموجود'}
-          </div>
-          <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            منبع: {latestRates.freeUsd?.source ?? 'ثبت‌نشده'}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            مشاهده: {formatJalaliDateTime(latestRates.freeUsd?.observedAt)} ·{' '}
-            {latestRates.freeUsd?.isManual ? 'ثبت دستی' : 'دریافت آداپتر'}
-          </div>
-        </div>
 
-        <div className="glass-panel rounded-2xl border p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            حواله مرکز مبادله ارز و طلا (ICE)
+          <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800/80 dark:bg-slate-950/45">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                حواله مرکز مبادله ارز و طلا (ICE)
+              </span>
+              <DataFreshnessBadge
+                observedAt={latestRates.centerRemittanceUsd?.observedAt}
+                label="حواله مرکز مبادله"
+                source={latestRates.centerRemittanceUsd?.source}
+              />
+            </div>
+            <div className="mt-2 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-100">
+              {latestRates.centerRemittanceUsd
+                ? formatMoney(latestRates.centerRemittanceUsd.rateValueRial, unit)
+                : 'ناموجود'}
+            </div>
+            <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              منبع: {latestRates.centerRemittanceUsd?.source ?? 'ثبت‌نشده'} · مدل‌سازی شرکت‌ها
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              مشاهده: {formatJalaliDateTime(latestRates.centerRemittanceUsd?.observedAt)}
+            </div>
           </div>
-          <div className="mt-2 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {latestRates.centerRemittanceUsd
-              ? formatMoney(latestRates.centerRemittanceUsd.rateValueRial, unit)
-              : 'ناموجود'}
-          </div>
-          <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            منبع: {latestRates.centerRemittanceUsd?.source ?? 'ثبت‌نشده'} · مدل‌سازی شرکت‌ها
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            مشاهده: {formatJalaliDateTime(latestRates.centerRemittanceUsd?.observedAt)}
-          </div>
-        </div>
 
-        <div className="glass-panel rounded-2xl border p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            اسکناس مرکز مبادله ارز و طلا (ICE)
-          </div>
-          <div className="mt-2 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {latestRates.centerCashUsd
-              ? formatMoney(latestRates.centerCashUsd.rateValueRial, unit)
-              : 'ناموجود'}
-          </div>
-          <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            منبع: {latestRates.centerCashUsd?.source ?? 'ثبت‌نشده'}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            مشاهده: {formatJalaliDateTime(latestRates.centerCashUsd?.observedAt)}
+          <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800/80 dark:bg-slate-950/45">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                اسکناس مرکز مبادله ارز و طلا (ICE)
+              </span>
+              <DataFreshnessBadge
+                observedAt={latestRates.centerCashUsd?.observedAt}
+                label="اسکناس مرکز مبادله"
+                source={latestRates.centerCashUsd?.source}
+              />
+            </div>
+            <div className="mt-2 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-100">
+              {latestRates.centerCashUsd
+                ? formatMoney(latestRates.centerCashUsd.rateValueRial, unit)
+                : 'ناموجود'}
+            </div>
+            <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              منبع: {latestRates.centerCashUsd?.source ?? 'ثبت‌نشده'}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              مشاهده: {formatJalaliDateTime(latestRates.centerCashUsd?.observedAt)}
+            </div>
           </div>
         </div>
-      </div>
+      </WidgetCard>
+
+      {/* FX History Chart Widget */}
+      <WidgetCard
+        widgetId="fx-history-chart"
+        title="نمودار تاریخچه نرخ ارز آزاد و رسمی"
+        subtitle={`مقادیر بر حسب ${unitLabelFa(unit)}`}
+      >
+        <div className="h-64 w-full" dir="ltr">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={fxChartRows}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+              <XAxis dataKey="jalali" tick={{ fontSize: 11 }} />
+              <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(String(v))} />
+              <Tooltip
+                content={({ active, payload, label }) => {
+                  if (!active || !payload?.length) return null;
+                  return (
+                    <div className="glass-tooltip rounded-xl px-3 py-2 text-xs" dir="rtl">
+                      <div className="font-bold mb-1">تاریخ: {toPersianDigits(String(label ?? ''))}</div>
+                      {payload.map((entry, idx) => (
+                        <div key={idx} className="flex items-center justify-between gap-3">
+                          <span>{String(entry.name ?? '')}</span>
+                          <span className="font-mono-num font-bold">
+                            {toPersianDigits(Number(entry.value ?? 0).toLocaleString())} {unitLabelFa(unit)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                }}
+              />
+              <Legend wrapperStyle={{ fontSize: '11px' }} />
+              <Line type="monotone" dataKey="freeUsd" name="دلار آزاد" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 3 }} connectNulls isAnimationActive={false} />
+              <Line type="monotone" dataKey="centerUsd" name="حواله مرکز مبادله" stroke="#0284c7" strokeWidth={2} dot={{ r: 3 }} connectNulls isAnimationActive={false} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </WidgetCard>
 
       {/* Manual Entry Form + Audit History */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -283,7 +373,7 @@ export const ExchangeRatesPage: React.FC = () => {
 
           <button
             type="submit"
-            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-teal-600 dark:hover:bg-teal-700"
+            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-teal-600 dark:hover:bg-teal-500"
           >
             <Plus className="h-4 w-4" />
             <span>ثبت نرخ در تاریخچه</span>

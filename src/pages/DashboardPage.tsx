@@ -5,16 +5,35 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
+  Legend,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
+  Scatter,
+  ScatterChart,
   Tooltip,
   XAxis,
   YAxis,
+  ZAxis,
 } from 'recharts';
-import { ArrowUpLeft, Calculator } from 'lucide-react';
+import {
+  ArrowUpLeft,
+  Calculator,
+  ExternalLink,
+  LayoutGrid,
+  Pin,
+  PinOff,
+  RotateCcw,
+  X,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { DataFreshnessBadge } from '../components/DataFreshnessBadge';
 import { HelpTip } from '../components/HelpTip';
+import { SourceHealthBanner } from '../components/SourceHealthBanner';
+import { WidgetCard } from '../components/WidgetCard';
+import { computeAssetComparison } from '../domain/assets';
 import {
   computeDollarizedMarketCap,
   formatMoney,
@@ -26,9 +45,19 @@ import {
   unitLabelFa,
 } from '../domain/currency';
 import { formatJalaliDate, formatJalaliDateTime } from '../domain/jalali';
+import { computeGoldMacroGauge, simulateFxIndustrySensitivity } from '../domain/macroAndFx';
+import type { DashboardWidgetConfig } from '../domain/types';
+import { computeSensitivityMatrix } from '../domain/valuation';
+import {
+  WIDGET_CATALOG,
+  type MarketChartTimeRange,
+  type WidgetDefinition,
+  filterMarketHistoryByRange,
+  getWidgetDefinition,
+  resolveDashboardWidgets,
+} from '../domain/widgets';
 
 type ChartMetric = 'MARKET_CAP_USD' | 'MARKET_CAP_LOCAL' | 'MARKET_PE' | 'INDICES' | 'TRADING_FLOW';
-type TimeRange = '1Y' | '3Y' | '5Y' | '10Y';
 
 interface DashTooltipItem {
   name?: string;
@@ -48,9 +77,11 @@ const DashGlassTooltip: React.FC<{
       dir="rtl"
       className="glass-tooltip pointer-events-none min-w-[180px] rounded-xl px-3 py-2 text-[11px] text-slate-800 dark:text-slate-100"
     >
-      <div className="mb-1 border-b border-slate-200/70 pb-1 font-bold text-slate-900 dark:border-slate-700/70 dark:text-slate-50">
-        تاریخ: {toPersianDigits(String(label ?? ''))}
-      </div>
+      {label !== undefined && label !== '' && (
+        <div className="mb-1 border-b border-slate-200/70 pb-1 font-bold text-slate-900 dark:border-slate-700/70 dark:text-slate-50">
+          {toPersianDigits(String(label))}
+        </div>
+      )}
       <div className="space-y-1">
         {payload.map((entry, idx) => {
           const [formattedVal, labelName] = valueFormatter(
@@ -77,45 +108,69 @@ const DashGlassTooltip: React.FC<{
   );
 };
 
+const CATEGORY_TABS: { key: 'ALL' | WidgetDefinition['category']; labelFa: string }[] = [
+  { key: 'ALL', labelFa: 'همه ویجت‌ها' },
+  { key: 'MARKET', labelFa: 'شاخص و بازار' },
+  { key: 'VALUATION', labelFa: 'ارزش‌گذاری و غربالگری' },
+  { key: 'MACRO', labelFa: 'ارز و طلا' },
+  { key: 'ANALYTICS', labelFa: 'تحلیل بنیادی و دارایی‌ها' },
+  { key: 'PORTFOLIO', labelFa: 'پرتفوی و تقویم' },
+];
+
 export const DashboardPage: React.FC = () => {
-  const { data, openCompanyDetail, setAuditFormulaKey, setActiveSection } = useApp();
-  const [chartMetric, setChartMetric] = useState<ChartMetric>('MARKET_CAP_USD');
-  const [timeRange, setTimeRange] = useState<TimeRange>('10Y');
-  const [usdBasis, setUsdBasis] = useState<'FREE' | 'CENTER'>('FREE');
+  const {
+    data,
+    selectedCompanyId,
+    openCompanyDetail,
+    setAuditFormulaKey,
+    setActiveSection,
+    isWidgetPinned,
+    toggleDashboardWidget,
+    moveDashboardWidget,
+    reorderDashboardWidgets,
+    updateDashboardWidgetSpan,
+    updateDashboardWidgetSettings,
+    resetDashboardWidgets,
+  } = useApp();
+
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [catalogCategory, setCatalogCategory] = useState<'ALL' | WidgetDefinition['category']>('ALL');
+  const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
+  const [dragOverWidgetId, setDragOverWidgetId] = useState<string | null>(null);
 
   const marketHistory = data?.marketHistory ?? [];
   const analyzedCompanies = data?.analyzedCompanies ?? [];
   const dividendEvents = data?.dividendEvents ?? [];
+  const watchlist = data?.watchlist ?? [];
   const unit = data?.settings.currencyUnit ?? 'TOMAN';
 
+  const resolvedWidgets = useMemo(
+    () => resolveDashboardWidgets(data?.settings.dashboardWidgets),
+    [data?.settings.dashboardWidgets]
+  );
+
+  const historyWidget = resolvedWidgets.find((w) => w.id === 'dash-market-history');
+  const chartMetric = (historyWidget?.settings?.metric as ChartMetric) || 'MARKET_CAP_USD';
+  const timeRange = (historyWidget?.settings?.timeRange as MarketChartTimeRange) || '1Y';
+  const usdBasis = (historyWidget?.settings?.usdBasis as 'FREE' | 'CENTER') || 'FREE';
+
   const filteredHistory = useMemo(() => {
-    const cutoffYears: Record<TimeRange, number> = {
-      '1Y': 1,
-      '3Y': 3,
-      '5Y': 5,
-      '10Y': 12,
-    };
-    const nowYear = 2026;
-    const minYear = nowYear - cutoffYears[timeRange];
-    return marketHistory
-      .filter((pt) => Number(pt.date.slice(0, 4)) >= minYear)
-      .map((pt) => {
-        const totalCapRial = pt.bourseCapRial + pt.farabourseCapRial;
-        const usdRate = usdBasis === 'FREE' ? pt.freeUsdRial : pt.centerUsdRial;
-        const usdCapBillions = (computeDollarizedMarketCap(totalCapRial, usdRate) ?? 0) / 1e9;
-        return {
-          ...pt,
-          jalaliLabel: formatJalaliDate(pt.date),
-          // 1 همت = 1,000 میلیارد تومان = 10^13 ریال (مستقل از واحد نمایش)
-          totalCapHemmat: Number(rialToHemmat(totalCapRial).toFixed(1)),
-          usdCapBillions: Number(usdCapBillions.toFixed(1)),
-          dailyValHemmat: Number(rialToHemmat(pt.dailyValueRial).toFixed(2)),
-          retailFlowHemmat: Number(rialToHemmat(pt.retailNetFlowRial).toFixed(2)),
-        };
-      });
+    const ranged = filterMarketHistoryByRange(marketHistory, timeRange);
+    return ranged.map((pt) => {
+      const totalCapRial = pt.bourseCapRial + pt.farabourseCapRial;
+      const usdRate = usdBasis === 'FREE' ? pt.freeUsdRial : pt.centerUsdRial;
+      const usdCapBillions = (computeDollarizedMarketCap(totalCapRial, usdRate) ?? 0) / 1e9;
+      return {
+        ...pt,
+        jalaliLabel: formatJalaliDate(pt.date),
+        totalCapHemmat: Number(rialToHemmat(totalCapRial).toFixed(1)),
+        usdCapBillions: Number(usdCapBillions.toFixed(1)),
+        dailyValHemmat: Number(rialToHemmat(pt.dailyValueRial).toFixed(2)),
+        retailFlowHemmat: Number(rialToHemmat(pt.retailNetFlowRial).toFixed(2)),
+      };
+    });
   }, [marketHistory, timeRange, usdBasis]);
 
-  const watchlist = data?.watchlist ?? [];
   const topOpportunities = useMemo(() => {
     const base =
       watchlist.length > 0
@@ -132,9 +187,87 @@ export const DashboardPage: React.FC = () => {
       .slice(0, 6);
   }, [analyzedCompanies, watchlist]);
 
-  const upcomingDividends = useMemo(() => {
-    return dividendEvents.filter((d) => d.paymentStatus !== 'PAID').slice(0, 4);
-  }, [dividendEvents]);
+  const upcomingDividends = useMemo(
+    () => dividendEvents.filter((d) => d.paymentStatus !== 'PAID').slice(0, 5),
+    [dividendEvents]
+  );
+
+  const selectedCompany = useMemo(
+    () => analyzedCompanies.find((c) => c.company.id === selectedCompanyId) ?? analyzedCompanies[0],
+    [analyzedCompanies, selectedCompanyId]
+  );
+
+  const fxChartData = useMemo(() => {
+    const rates = data?.exchangeRates ?? [];
+    const byDate = new Map<string, { date: string; jalaliDate: string; FREE?: number; CENTER?: number }>();
+    for (const r of rates) {
+      const d = r.observedAt.slice(0, 10);
+      const row = byDate.get(d) ?? { date: d, jalaliDate: formatJalaliDate(d) };
+      const val = unit === 'TOMAN' ? Math.round(r.rateValueRial / 10) : r.rateValueRial;
+      if (r.rateType === 'FREE_MARKET_USD') row.FREE = val;
+      if (r.rateType === 'CENTER_REMITTANCE_USD') row.CENTER = val;
+      byDate.set(d, row);
+    }
+    return Array.from(byDate.values())
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(-24);
+  }, [data?.exchangeRates, unit]);
+
+  const fxSensRows = useMemo(() => {
+    if (!data) return [];
+    const baseUsd = data.latestRates.freeUsd?.rateValueRial || 1_000_000;
+    return simulateFxIndustrySensitivity({
+      baseUsdRial: baseUsd,
+      simulatedUsdRial: Math.round(baseUsd * 1.2),
+      marketUniverse: data.marketUniverse ?? [],
+      analyzedCompanies,
+    }).slice(0, 7);
+  }, [data, analyzedCompanies]);
+
+  const assetComp = useMemo(() => {
+    const seriesList = data?.assetSeries ?? [];
+    if (seriesList.length === 0) return { rows: [], chartSeries: [] };
+    const allDates = seriesList.flatMap((s) => s.points.map((p) => p.date)).sort();
+    const endDate = allDates[allDates.length - 1] ?? '2026-03-20';
+    const startDate = allDates[0] ?? '2021-03-21';
+    return computeAssetComparison({
+      seriesList,
+      startDate,
+      endDate,
+      initialCapitalRial: 1_000_000_000,
+    });
+  }, [data?.assetSeries]);
+
+  const goldGaugeEval = useMemo(() => {
+    if (!data?.goldMacro) return null;
+    return computeGoldMacroGauge(data.goldMacro);
+  }, [data?.goldMacro]);
+
+  const goldBubbleRows = useMemo(() => {
+    if (!data?.goldMacro?.goldUsdPerOz || !data?.latestRates.freeUsd?.rateValueRial) return [];
+    const ozGrams = 31.1034768;
+    const freeUsdRial = data.latestRates.freeUsd.rateValueRial;
+    const gold18k = data.assetSeries.find((s) => s.id === 'gold_18k');
+    const coin = data.assetSeries.find((s) => s.id === 'emami_coin');
+    const spot18k = gold18k?.points[gold18k.points.length - 1]?.value ?? null;
+    const spotCoin = coin?.points[coin.points.length - 1]?.value ?? null;
+    const intrinsic18k = Math.round((data.goldMacro.goldUsdPerOz / ozGrams) * 0.75 * freeUsdRial);
+    const intrinsicCoin = Math.round((data.goldMacro.goldUsdPerOz / ozGrams) * 8.133 * 0.9 * freeUsdRial);
+    return [
+      {
+        labelFa: 'طلای ۱۸ عیار (۱ گرم)',
+        spot: spot18k,
+        intrinsic: intrinsic18k,
+        bubblePct: spot18k !== null && intrinsic18k > 0 ? ((spot18k - intrinsic18k) / intrinsic18k) * 100 : null,
+      },
+      {
+        labelFa: 'سکه امامی',
+        spot: spotCoin,
+        intrinsic: intrinsicCoin,
+        bubblePct: spotCoin !== null && intrinsicCoin > 0 ? ((spotCoin - intrinsicCoin) / intrinsicCoin) * 100 : null,
+      },
+    ];
+  }, [data]);
 
   if (!data) return null;
   const { marketOverview, latestRates, fxAlerts } = data;
@@ -154,9 +287,1434 @@ export const DashboardPage: React.FC = () => {
       ? 'گران‌تر از میانگین ۱۰ ساله'
       : 'نزدیک به میانگین تاریخی';
 
+  const filteredCatalog =
+    catalogCategory === 'ALL'
+      ? WIDGET_CATALOG
+      : WIDGET_CATALOG.filter((w) => w.category === catalogCategory);
+
+  const renderWidget = (w: DashboardWidgetConfig, idx: number) => {
+    const colSpanClass =
+      w.span === 1 ? 'lg:col-span-4' : w.span === 2 ? 'lg:col-span-6' : 'lg:col-span-12';
+
+    const commonProps = {
+      widgetId: w.id,
+      onDashboard: true,
+      span: w.span,
+      canMoveUp: idx > 0,
+      canMoveDown: idx < resolvedWidgets.length - 1,
+      onMoveUp: () => moveDashboardWidget(w.id, 'UP'),
+      onMoveDown: () => moveDashboardWidget(w.id, 'DOWN'),
+      onChangeSpan: (s: 1 | 2 | 3) => updateDashboardWidgetSpan(w.id, s),
+      draggable: true,
+      isDragOver: dragOverWidgetId === w.id && draggedWidgetId !== w.id,
+      onDragStart: () => setDraggedWidgetId(w.id),
+      onDragOver: (e: React.DragEvent<HTMLDivElement>) => {
+        e.preventDefault();
+        if (dragOverWidgetId !== w.id) setDragOverWidgetId(w.id);
+      },
+      onDrop: async (e: React.DragEvent<HTMLDivElement>) => {
+        e.preventDefault();
+        if (draggedWidgetId && draggedWidgetId !== w.id) {
+          await reorderDashboardWidgets(draggedWidgetId, w.id);
+        }
+        setDraggedWidgetId(null);
+        setDragOverWidgetId(null);
+      },
+      onDragEnd: () => {
+        setDraggedWidgetId(null);
+        setDragOverWidgetId(null);
+      },
+      className: colSpanClass,
+    };
+
+    switch (w.id) {
+      case 'dash-market-cap':
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            badge={
+              <DataFreshnessBadge
+                observedAt={marketOverview.lastLiveSyncAt}
+                label="اطلاعات کلان بازار"
+                source="TSETMC"
+              />
+            }
+            headerExtra={
+              <button
+                type="button"
+                onClick={() => setAuditFormulaKey('MARKET_CAP_USD')}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-teal-700 transition-colors hover:bg-teal-50 dark:text-teal-400 dark:hover:bg-teal-950/60 dark:hover:text-teal-200"
+              >
+                <Calculator className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">ممیزی فرمول ارزش دلاری</span>
+              </button>
+            }
+          >
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  ارزش کل بورس و فرابورس
+                </div>
+                <div className="mt-2 whitespace-nowrap font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
+                  {formatMoney(marketOverview.totalMarketCapRial, unit, { compact: true })}
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>بورس: {formatMoney(marketOverview.bourseCapRial, unit, { compact: true, includeUnit: false })}</span>
+                  <span>·</span>
+                  <span>فرابورس: {formatMoney(marketOverview.farabourseCapRial, unit, { compact: true, includeUnit: false })}</span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span>ارزش دلاری بازار (دلار آزاد)</span>
+                  <HelpTip
+                    title="ارزش دلاری بازار سرمایه"
+                    description="کل ارزش بازار سهام بر نرخ روز دلار تقسیم می‌شود تا اندازه واقعی بورس فارغ از تورم ریالی مقایسه شود."
+                    directionHint="ارزش دلاری پایین‌تر نسبت به میانگین تاریخی می‌تواند نشانه ارزندگی کل بازار باشد."
+                  />
+                  <DataFreshnessBadge
+                    observedAt={latestRates.freeUsd?.observedAt}
+                    label="دلار آزاد"
+                    source={latestRates.freeUsd?.source}
+                  />
+                </div>
+                <div className="mt-2 whitespace-nowrap font-mono-num text-xl font-bold text-teal-700 dark:text-teal-400">
+                  {formatUsd(marketOverview.dollarizedFreeUsd)}
+                </div>
+                <div className="mt-2 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                  مبنا: {latestRates.freeUsd ? formatMoney(latestRates.freeUsd.rateValueRial, unit) : 'ناموجود'} ·{' '}
+                  {latestRates.freeUsd?.source ?? 'نامشخص'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span>ارزش دلاری (حواله مرکز مبادله)</span>
+                  <DataFreshnessBadge
+                    observedAt={latestRates.centerRemittanceUsd?.observedAt}
+                    label="حواله مرکز مبادله"
+                    source={latestRates.centerRemittanceUsd?.source}
+                  />
+                </div>
+                <div className="mt-2 whitespace-nowrap font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
+                  {formatUsd(marketOverview.dollarizedCenterUsd)}
+                </div>
+                <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  مبنا:{' '}
+                  {latestRates.centerRemittanceUsd
+                    ? formatMoney(latestRates.centerRemittanceUsd.rateValueRial, unit)
+                    : 'ناموجود'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  ارزش معاملات روزانه و میانگین ۳۰ روزه
+                </div>
+                <div className="mt-2 whitespace-nowrap font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
+                  {formatMoney(marketOverview.dailyTradingValueRial, unit, { compact: true })}
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>
+                    میانگین ۳۰ روزه: {formatMoney(marketOverview.avg30dTradingValueRial, unit, { compact: true, includeUnit: false })}
+                  </span>
+                  <span>·</span>
+                  <span>{formatNumber(marketOverview.activeSymbolsCount, 0)} نماد فعال</span>
+                </div>
+              </div>
+            </div>
+          </WidgetCard>
+        );
+
+      case 'dash-market-valuation':
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            headerExtra={
+              <button
+                type="button"
+                onClick={() => setAuditFormulaKey('MARKET_AGGREGATE_PE')}
+                className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
+              >
+                روش محاسبه P/E
+              </button>
+            }
+          >
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                  <span>P/E تجمیعی کل بازار</span>
+                  <HelpTip
+                    title="نسبت قیمت به سود کل بازار (Market P/E)"
+                    description="از تقسیم مجموع ارزش بازار کل شرکت‌ها بر مجموع سود خالص دوازده‌ماهه آن‌ها به دست می‌آید."
+                    directionHint="عدد پایین‌تر نسبت به میانگین ۵ و ۱۰ ساله نشان‌دهنده ارزندگی عمومی بورس است."
+                  />
+                </div>
+                <div className="mt-1 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-50">
+                  {formatNumber(marketOverview.aggregatePE, 2)}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  {marketOverview.peSourceNote || 'مجموع ارزش بازار ÷ مجموع سود خالص'}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                  <span>P/E بدون شرکت‌های زیان‌ده</span>
+                  <HelpTip
+                    title="P/E تعدیل‌شده بدون زیان‌ده‌ها"
+                    description="در این شاخص شرکت‌های دارای سود خالص منفی حذف می‌شوند تا P/E کل بازار به‌صورت مصنوعی متورم نشود."
+                    directionHint="مقایسه این عدد با P/E کل بازار عمق زیان شرکت‌های مشکل‌دار بازار را نشان می‌دهد."
+                  />
+                </div>
+                <div className="mt-1 font-mono-num text-2xl font-bold text-teal-700 dark:text-teal-400">
+                  {formatNumber(marketOverview.exLossPE, 2)}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  P/E فوروارد برآوردی: {formatNumber(marketOverview.forwardMarketPE, 1)}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800/80 dark:bg-slate-950/45">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  جایگاه فعلی P/E در مقایسه تاریخی
+                </span>
+                <span
+                  className={`font-mono-num font-bold ${
+                    peVs10yPct <= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {formatPct(peVs10yPct, 1, true)} نسبت به میانگین ۱۰ ساله
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-2 text-center text-[11px]">
+                <div className="rounded-lg bg-slate-100/80 px-2 py-1.5 dark:bg-slate-900/70">
+                  <div className="text-slate-500 dark:text-slate-400">فعلی</div>
+                  <div className="font-mono-num font-bold text-teal-700 dark:text-teal-400">
+                    {formatNumber(marketOverview.aggregatePE, 2)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-100/80 px-2 py-1.5 dark:bg-slate-900/70">
+                  <div className="text-slate-500 dark:text-slate-400">میانگین ۵ ساله</div>
+                  <div className="font-mono-num font-bold text-slate-800 dark:text-slate-200">
+                    {formatNumber(marketOverview.historical5yAvgPE, 2)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-100/80 px-2 py-1.5 dark:bg-slate-900/70">
+                  <div className="text-slate-500 dark:text-slate-400">میانگین ۱۰ ساله</div>
+                  <div className="font-mono-num font-bold text-slate-800 dark:text-slate-200">
+                    {formatNumber(marketOverview.historical10yAvgPE, 2)}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                جمع‌بندی ارزندگی کل بازار: <span className="font-semibold">{peDiscountLabel}</span>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-200/70 pt-3 text-xs dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                  <span>نسبت P/S بازار</span>
+                  <HelpTip
+                    title="نسبت قیمت به فروش کل بازار (P/S)"
+                    description="حاصل تقسیم مجموع ارزش بازار بورس بر مجموع درآمد فروش سالانه شرکت‌های بورسی است."
+                    directionHint="عدد کمتر نشان‌دهنده ارزان‌تر بودن هر واحد فروش در بورس است."
+                  />
+                </span>
+                <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                  {formatNumber(marketOverview.marketPriceToSales, 2)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                  <span>ارزش بازار به GDP</span>
+                  <HelpTip
+                    title="شاخص بافت (Market Cap / GDP)"
+                    description="نسبت ارزش کل بازار سهام به تولید ناخالص داخلی اسمی کشور."
+                    directionHint="مقادیر پایین‌تر از میانگین تاریخی نشانگر جا ماندن بازار سهام از تورم اسمی است."
+                  />
+                </span>
+                <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                  {formatPct(marketOverview.marketCapToGdpPct, 1)}
+                </span>
+              </div>
+            </div>
+          </WidgetCard>
+        );
+
+      case 'dash-market-flow': {
+        const buyCap = marketOverview.retailBuyPerCapitaRial ?? 0;
+        const sellCap = marketOverview.retailSellPerCapitaRial ?? 0;
+        const sumCap = buyCap + sellCap;
+        const buySharePct = sumCap > 0 ? Math.max(10, Math.min(90, (buyCap / sumCap) * 100)) : 50;
+        const sellSharePct = 100 - buySharePct;
+        const ratio = marketOverview.buyerToSellerPowerRatio;
+        const buyersStronger = ratio !== null && ratio >= 1;
+
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            subtitle={`${formatNumber(marketOverview.listedCompaniesCount, 0)} نماد تابلو${
+              marketOverview.lastLiveSyncAt
+                ? ` · آخرین همگام‌سازی: ${formatJalaliDateTime(marketOverview.lastLiveSyncAt)}`
+                : ''
+            }`}
+            badge={
+              <DataFreshnessBadge
+                observedAt={marketOverview.lastLiveSyncAt}
+                label="اطلاعات معاملات بازار"
+                source="TSETMC"
+              />
+            }
+          >
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                <div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">شاخص کل</div>
+                  <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
+                    {formatNumber(marketOverview.tedpix, 0)}
+                  </div>
+                  <div
+                    className={`mt-0.5 font-mono-num text-xs font-semibold ${
+                      marketOverview.tedpixDailyChangePct >= 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    {formatPct(marketOverview.tedpixDailyChangePct, 2, true)}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">شاخص کل هم‌وزن</div>
+                  <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
+                    {formatNumber(marketOverview.equalWeightedIndex, 0)}
+                  </div>
+                  <div
+                    className={`mt-0.5 font-mono-num text-xs font-semibold ${
+                      marketOverview.equalWeightedDailyChangePct >= 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    {formatPct(marketOverview.equalWeightedDailyChangePct, 2, true)}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">ارزش معاملات کل</div>
+                  <div className="mt-1 whitespace-nowrap font-mono-num text-base font-bold text-slate-900 dark:text-slate-100">
+                    {formatMoney(marketOverview.dailyTradingValueRial, unit, { compact: true })}
+                  </div>
+                  <div className="mt-0.5 whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400">
+                    خرید حقیقی:{' '}
+                    {formatMoney(marketOverview.retailBuyValueRial, unit, { compact: true, includeUnit: false })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                    <span>پول حقیقی</span>
+                    <HelpTip
+                      title="خالص ورود یا خروج پول حقیقی"
+                      description="اختلاف ارزش خرید و فروش معامله‌گران حقیقی در کل سهام و حق‌تقدم بازار."
+                      directionHint="عدد مثبت یعنی حقیقی‌ها خریدار خالص بوده‌اند."
+                    />
+                  </div>
+                  <div
+                    className={`mt-1 whitespace-nowrap font-mono-num text-base font-bold ${
+                      marketOverview.retailNetMoneyFlowRial >= 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    {formatMoney(marketOverview.retailNetMoneyFlowRial, unit, { compact: true })}
+                  </div>
+                  <div className="mt-0.5 whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400">
+                    فروش حقیقی:{' '}
+                    {formatMoney(marketOverview.retailSellValueRial, unit, { compact: true, includeUnit: false })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3.5 dark:border-slate-800/80 dark:bg-slate-950/45">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
+                    <span>ترازوی قدرت خریدار به فروشنده</span>
+                    <HelpTip
+                      title="سرانه خرید/فروش و قدرت خریدار"
+                      description="تقسیم سرانه خرید حقیقی بر سرانه فروش حقیقی."
+                      directionHint="نسبت بالای ۱ یعنی دست خریدار قوی‌تر از فروشنده است."
+                    />
+                  </div>
+                  <div
+                    className={`font-mono-num font-bold ${
+                      buyersStronger
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    قدرت خریدار: {ratio !== null ? formatNumber(ratio, 2) : 'ناموجود'} (
+                    {ratio !== null ? (buyersStronger ? 'غلبه خریدار' : 'غلبه فروشنده') : 'بدون داده'})
+                  </div>
+                </div>
+
+                <div className="mt-2 flex items-center justify-between gap-4 text-xs">
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">سرانه خرید: </span>
+                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                      {marketOverview.retailBuyPerCapitaRial !== null
+                        ? formatMoney(marketOverview.retailBuyPerCapitaRial, unit, { compact: true })
+                        : 'ناموجود'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">سرانه فروش: </span>
+                    <span className="font-mono-num font-bold text-rose-700 dark:text-rose-400">
+                      {marketOverview.retailSellPerCapitaRial !== null
+                        ? formatMoney(marketOverview.retailSellPerCapitaRial, unit, { compact: true })
+                        : 'ناموجود'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-2 flex h-3 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                  <div
+                    className="h-full bg-emerald-600 transition-all dark:bg-emerald-500"
+                    style={{ width: `${buySharePct.toFixed(1)}%` }}
+                  />
+                  <div
+                    className="h-full bg-rose-600 transition-all dark:bg-rose-500"
+                    style={{ width: `${sellSharePct.toFixed(1)}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 border-t border-slate-200/70 pt-3 text-xs sm:grid-cols-4 dark:border-slate-800">
+                <div>
+                  <div className="text-slate-500 dark:text-slate-400">مثبت / منفی</div>
+                  <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                    {formatNumber(marketOverview.positiveSymbolsCount, 0)} /{' '}
+                    {formatNumber(marketOverview.negativeSymbolsCount, 0)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500 dark:text-slate-400">صف خرید / فروش</div>
+                  <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                    {formatNumber(marketOverview.buyQueuesCount, 0)} /{' '}
+                    {formatNumber(marketOverview.sellQueuesCount, 0)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500 dark:text-slate-400">ارزش صف‌ها</div>
+                  <div className="mt-1 font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
+                    {formatMoney(marketOverview.buyQueuesValueRial, unit, { compact: true, includeUnit: false })} /{' '}
+                    <span className="text-rose-700 dark:text-rose-400">
+                      {formatMoney(marketOverview.sellQueuesValueRial, unit, { compact: true, includeUnit: false })}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500 dark:text-slate-400">بالای MA50 / MA200</div>
+                  <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                    {formatPct(marketOverview.aboveMa50Pct, 0)} / {formatPct(marketOverview.aboveMa200Pct, 0)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </WidgetCard>
+        );
+      }
+
+      case 'dash-market-history':
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            subtitle={
+              chartMetric === 'MARKET_CAP_USD'
+                ? `مبنای نرخ ارز محاسبه ارزش دلاری: ${usdBasis === 'FREE' ? 'دلار آزاد' : 'حواله مرکز مبادله'}`
+                : chartMetric === 'MARKET_CAP_LOCAL' || chartMetric === 'TRADING_FLOW'
+                ? '۱ همت = ۱٬۰۰۰ میلیارد تومان (۱۰^۱۳ ریال)'
+                : `واحد نمایش مبالغ: ${unitLabelFa(unit)}`
+            }
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+              <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80">
+                {(
+                  [
+                    ['MARKET_CAP_USD', 'ارزش دلاری'],
+                    ['MARKET_CAP_LOCAL', 'ارزش بازار'],
+                    ['MARKET_PE', 'P/E بازار'],
+                    ['INDICES', 'شاخص کل و هم‌وزن'],
+                    ['TRADING_FLOW', 'ارزش معاملات'],
+                  ] as [ChartMetric, string][]
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => updateDashboardWidgetSettings('dash-market-history', { metric: key })}
+                    className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                      chartMetric === key
+                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+                        : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {chartMetric === 'MARKET_CAP_USD' && (
+                  <div className="flex items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80">
+                    <button
+                      type="button"
+                      onClick={() => updateDashboardWidgetSettings('dash-market-history', { usdBasis: 'FREE' })}
+                      className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                        usdBasis === 'FREE'
+                          ? 'bg-teal-700 text-white'
+                          : 'text-slate-600 hover:bg-white/60 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white'
+                      }`}
+                    >
+                      دلار آزاد
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateDashboardWidgetSettings('dash-market-history', { usdBasis: 'CENTER' })}
+                      className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                        usdBasis === 'CENTER'
+                          ? 'bg-teal-700 text-white'
+                          : 'text-slate-600 hover:bg-white/60 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white'
+                      }`}
+                    >
+                      مرکز مبادله
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80">
+                  {(
+                    [
+                      ['1W', '۱ هفته'],
+                      ['1M', '۱ ماه'],
+                      ['1Y', '۱ سال'],
+                      ['3Y', '۳ سال'],
+                      ['5Y', '۵ سال'],
+                      ['10Y', '۱۰ سال'],
+                    ] as [MarketChartTimeRange, string][]
+                  ).map(([tr, trLabel]) => (
+                    <button
+                      key={tr}
+                      type="button"
+                      onClick={() => updateDashboardWidgetSettings('dash-market-history', { timeRange: tr })}
+                      className={`whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
+                        timeRange === tr
+                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+                          : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white'
+                      }`}
+                    >
+                      {trLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="h-72 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                {chartMetric === 'MARKET_CAP_USD' ? (
+                  <AreaChart data={filteredHistory}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${toPersianDigits(v)}B$`} />
+                    <Tooltip
+                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                      content={
+                        <DashGlassTooltip
+                          valueFormatter={(value) => [`${formatNumber(value, 1)} میلیارد دلار`, 'ارزش دلاری بازار']}
+                        />
+                      }
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="usdCapBillions"
+                      name="ارزش دلاری بازار"
+                      stroke="#0f766e"
+                      fill="#0f766e"
+                      fillOpacity={0.14}
+                      strokeWidth={2}
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
+                ) : chartMetric === 'MARKET_CAP_LOCAL' ? (
+                  <AreaChart data={filteredHistory}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                    <Tooltip
+                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                      content={
+                        <DashGlassTooltip
+                          valueFormatter={(value) => [`${formatNumber(value, 1)} همت`, 'ارزش کل بازار']}
+                        />
+                      }
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="totalCapHemmat"
+                      name="ارزش کل بازار"
+                      stroke="#0284c7"
+                      fill="#0284c7"
+                      fillOpacity={0.14}
+                      strokeWidth={2}
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
+                ) : chartMetric === 'MARKET_PE' ? (
+                  <LineChart data={filteredHistory}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                    <Tooltip
+                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                      content={<DashGlassTooltip valueFormatter={(val, name) => [formatNumber(val, 2), name]} />}
+                    />
+                    <Line type="monotone" dataKey="marketPE" name="P/E کل بازار" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 3 }} isAnimationActive={false} />
+                    <Line type="monotone" dataKey="exLossPE" name="P/E بدون زیان‌ده" stroke="#d97706" strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
+                  </LineChart>
+                ) : chartMetric === 'INDICES' ? (
+                  <LineChart data={filteredHistory}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(Number(v), 0)} />
+                    <Tooltip
+                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                      content={<DashGlassTooltip valueFormatter={(val, name) => [formatNumber(val, 0), name]} />}
+                    />
+                    <Line type="monotone" dataKey="tedpix" name="شاخص کل" stroke="#0f766e" strokeWidth={2.5} isAnimationActive={false} />
+                    <Line type="monotone" dataKey="equalWeighted" name="هم‌وزن" stroke="#6366f1" strokeWidth={2} isAnimationActive={false} />
+                  </LineChart>
+                ) : (
+                  <BarChart data={filteredHistory}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                    <Tooltip
+                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                      content={
+                        <DashGlassTooltip valueFormatter={(val, name) => [`${formatNumber(val, 2)} همت`, name]} />
+                      }
+                    />
+                    <Bar dataKey="dailyValHemmat" name="ارزش معاملات (همت)" fill="#0f766e" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                  </BarChart>
+                )}
+              </ResponsiveContainer>
+            </div>
+          </WidgetCard>
+        );
+
+      case 'dash-watchlist-opportunities':
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            title={watchlist.length > 0 ? 'منتخب واچ‌لیست و ارزش‌گذاری بنیادی' : 'منتخب تحلیل بنیادی شرکت‌ها'}
+            headerExtra={
+              <button
+                type="button"
+                onClick={() => setActiveSection('screener')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
+              >
+                <span>ماتریس چهارگانه</span>
+                <ArrowUpLeft className="h-3.5 w-3.5" />
+              </button>
+            }
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200/70 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <th className="py-2 font-medium">نماد / شرکت</th>
+                    <th className="py-2 font-medium">کیفیت</th>
+                    <th className="py-2 font-medium">قیمت ({unitLabelFa(unit)})</th>
+                    <th className="py-2 font-medium">ارزش ذاتی</th>
+                    <th className="py-2 font-medium">حاشیه امنیت</th>
+                    <th className="py-2 font-medium">وضعیت</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/80">
+                  {topOpportunities.map((item) => (
+                    <tr key={item.company.id} className="hover:bg-slate-100/50 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openCompanyDetail(item.company.id)}
+                            className="text-right font-bold text-teal-700 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
+                          >
+                            {item.company.symbol}
+                          </button>
+                          <DataFreshnessBadge observedAt={item.company.provenance?.observedAt} label={item.company.symbol} />
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.company.nameFa}</div>
+                      </td>
+                      <td className="py-2.5 font-mono-num font-semibold">{formatNumber(item.quality.qualityScore, 0)}</td>
+                      <td className="py-2.5 font-mono-num">
+                        {formatMoney(item.company.currentPriceRial, unit, { includeUnit: false })}
+                      </td>
+                      <td className="py-2.5 font-mono-num font-semibold">
+                        {formatMoney(item.valuation.primaryIntrinsicPerShareRial, unit, { includeUnit: false })}
+                      </td>
+                      <td
+                        className={`py-2.5 font-mono-num font-semibold ${
+                          (item.valuation.marginOfSafetyPct ?? 0) >= 25
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : (item.valuation.marginOfSafetyPct ?? 0) < 10
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {formatPct(item.valuation.marginOfSafetyPct, 1, true)}
+                      </td>
+                      <td className="py-2.5 text-slate-700 dark:text-slate-300">{item.quadrantLabelFa}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </WidgetCard>
+        );
+
+      case 'dash-upcoming-dividends':
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            headerExtra={
+              <button
+                type="button"
+                onClick={() => setActiveSection('calendar')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
+              >
+                <span>تقویم شمسی</span>
+                <ArrowUpLeft className="h-3.5 w-3.5" />
+              </button>
+            }
+          >
+            <div className="divide-y divide-slate-200/60 dark:divide-slate-800/80">
+              {upcomingDividends.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  مجمع یا تقسیم سود فعالی ثبت نشده است.
+                </div>
+              ) : (
+                upcomingDividends.map((ev) => (
+                  <div key={ev.id} className="flex items-center justify-between gap-3 py-3 text-xs">
+                    <div>
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
+                        {ev.symbol} · {ev.companyNameFa}
+                      </div>
+                      <div className="mt-1 text-slate-500 dark:text-slate-400">
+                        آخرین خرید: {formatJalaliDate(ev.lastTradingDateBeforeHalt)} · مجمع: {formatJalaliDate(ev.agmDate)}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-left">
+                      <div className="font-mono-num font-bold text-teal-700 dark:text-teal-400">
+                        {formatMoney(ev.approvedDpsRial, unit)}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        {ev.paymentStatus === 'SCHEDULED'
+                          ? 'پیش‌رو'
+                          : ev.paymentStatus === 'ANNOUNCED'
+                          ? 'اعلام برنامه پرداخت'
+                          : 'در حال واریز'}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </WidgetCard>
+        );
+
+      case 'screener-quadrants': {
+        const counts = {
+          HIGH_QUALITY_UNDERVALUED: analyzedCompanies.filter((a) => a.quadrant === 'HIGH_QUALITY_UNDERVALUED').length,
+          HIGH_QUALITY_OVERVALUED: analyzedCompanies.filter((a) => a.quadrant === 'HIGH_QUALITY_OVERVALUED').length,
+          LOW_QUALITY_UNDERVALUED: analyzedCompanies.filter((a) => a.quadrant === 'LOW_QUALITY_UNDERVALUED').length,
+          NEEDS_REVIEW: analyzedCompanies.filter((a) => a.quadrant === 'NEEDS_REVIEW').length,
+        };
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+              {[
+                ['باکیفیت و ارزان', counts.HIGH_QUALITY_UNDERVALUED, 'text-emerald-700 dark:text-emerald-400'],
+                ['باکیفیت و گران', counts.HIGH_QUALITY_OVERVALUED, 'text-amber-700 dark:text-amber-400'],
+                ['ضعیف و ارزان', counts.LOW_QUALITY_UNDERVALUED, 'text-sky-700 dark:text-sky-400'],
+                ['نیازمند بررسی بیشتر', counts.NEEDS_REVIEW, 'text-slate-700 dark:text-slate-300'],
+              ].map(([lbl, cnt, cls]) => (
+                <button
+                  key={String(lbl)}
+                  type="button"
+                  onClick={() => setActiveSection('screener')}
+                  className="rounded-xl border border-slate-200/70 bg-white/60 p-3 text-right transition-colors hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:bg-slate-800/80 dark:hover:text-white"
+                >
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">{lbl}</div>
+                  <div className={`mt-1 font-mono-num text-xl font-bold ${cls}`}>
+                    {formatNumber(Number(cnt), 0)} نماد
+                  </div>
+                </button>
+              ))}
+            </div>
+          </WidgetCard>
+        );
+      }
+
+      case 'screener-scatter': {
+        const scatterData = analyzedCompanies.slice(0, 60).map((a) => ({
+          id: a.company.id,
+          symbol: a.company.symbol,
+          quality: Number(a.quality.qualityScore.toFixed(1)),
+          mos: Number((a.valuation.marginOfSafetyPct ?? 0).toFixed(1)),
+          mcap: Math.max(10, Math.round(a.valuation.marketCapRial / 1e12)),
+          quadrant: a.quadrant,
+        }));
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="h-64 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <ScatterChart margin={{ top: 10, right: 16, bottom: 10, left: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                  <XAxis type="number" dataKey="quality" name="کیفیت" domain={[20, 100]} tick={{ fontSize: 11 }} />
+                  <YAxis type="number" dataKey="mos" name="حاشیه امنیت" tick={{ fontSize: 11 }} />
+                  <ZAxis type="number" dataKey="mcap" range={[50, 260]} />
+                  <ReferenceLine x={70} stroke="#0f766e" strokeDasharray="4 4" />
+                  <ReferenceLine y={25} stroke="#0f766e" strokeDasharray="4 4" />
+                  <Tooltip
+                    cursor={{ strokeDasharray: '3 3' }}
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null;
+                      const pt = payload[0].payload as (typeof scatterData)[number];
+                      return (
+                        <div dir="rtl" className="glass-tooltip rounded-xl px-3 py-2 text-[11px]">
+                          <div className="font-bold text-slate-900 dark:text-white">{pt.symbol}</div>
+                          <div>کیفیت: {formatNumber(pt.quality, 1)}</div>
+                          <div>حاشیه امنیت: {formatPct(pt.mos, 1, true)}</div>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Scatter
+                    data={scatterData}
+                    fill="#0f766e"
+                    onClick={(pt) => {
+                      const raw = pt as unknown as { id?: string; payload?: { id?: string } };
+                      const cid = raw?.payload?.id ?? raw?.id;
+                      if (cid) openCompanyDetail(String(cid));
+                    }}
+                    className="cursor-pointer"
+                  />
+                </ScatterChart>
+              </ResponsiveContainer>
+            </div>
+          </WidgetCard>
+        );
+      }
+
+      case 'screener-table': {
+        const rows = [...analyzedCompanies]
+          .sort(
+            (a, b) =>
+              b.quality.qualityScore +
+              (b.valuation.marginOfSafetyPct ?? -50) -
+              (a.quality.qualityScore + (a.valuation.marginOfSafetyPct ?? -50))
+          )
+          .slice(0, 8);
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200/70 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <th className="py-2">نماد</th>
+                    <th className="py-2">کیفیت</th>
+                    <th className="py-2">P/E تابلو</th>
+                    <th className="py-2">بازده سود نقدی</th>
+                    <th className="py-2">ارزش ذاتی</th>
+                    <th className="py-2">MOS٪</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/80">
+                  {rows.map((a) => (
+                    <tr key={a.company.id} className="hover:bg-slate-100/50 dark:hover:bg-slate-800/40">
+                      <td className="py-2 font-bold">
+                        <button
+                          type="button"
+                          onClick={() => openCompanyDetail(a.company.id)}
+                          className="text-teal-700 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
+                        >
+                          {a.company.symbol}
+                        </button>
+                      </td>
+                      <td className="py-2 font-mono-num">{formatNumber(a.quality.qualityScore, 0)}</td>
+                      <td className="py-2 font-mono-num">{formatNumber(a.valuation.trailingPE, 2)}</td>
+                      <td className="py-2 font-mono-num text-teal-700 dark:text-teal-400">
+                        {formatPct(a.valuation.dividendYieldPct, 1)}
+                      </td>
+                      <td className="py-2 font-mono-num">
+                        {formatMoney(a.valuation.primaryIntrinsicPerShareRial, unit, { includeUnit: false })}
+                      </td>
+                      <td className="py-2 font-mono-num font-semibold">
+                        {formatPct(a.valuation.marginOfSafetyPct, 1, true)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </WidgetCard>
+        );
+      }
+
+      case 'company-valuation-summary':
+        if (!selectedCompany) return null;
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            title={`ارزش‌گذاری و مضارب ${selectedCompany.company.symbol}`}
+            badge={
+              <DataFreshnessBadge
+                observedAt={selectedCompany.company.provenance?.observedAt}
+                label={selectedCompany.company.symbol}
+              />
+            }
+          >
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-xs">
+              {[
+                ['ارزش ذاتی', formatMoney(selectedCompany.valuation.primaryIntrinsicPerShareRial, unit)],
+                ['قیمت بازار', formatMoney(selectedCompany.company.currentPriceRial, unit)],
+                ['حاشیه امنیت', formatPct(selectedCompany.valuation.marginOfSafetyPct, 1, true)],
+                ['P/E تابلو (TTM)', formatNumber(selectedCompany.valuation.trailingPE, 2)],
+                ['P/E نرمال‌شده', formatNumber(selectedCompany.valuation.normalizedPE, 2)],
+                ['بازده سود نقدی', formatPct(selectedCompany.valuation.dividendYieldPct, 2)],
+                ['EV / EBITDA', formatNumber(selectedCompany.valuation.evToEbitda, 2)],
+                ['نسبت P/B', formatNumber(selectedCompany.valuation.priceToBook, 2)],
+                ['نسبت P/S', formatNumber(selectedCompany.valuation.priceToSales, 2)],
+              ].map(([lbl, val]) => (
+                <div
+                  key={lbl}
+                  className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800 dark:bg-slate-950/45"
+                >
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">{lbl}</div>
+                  <div className="mt-1 font-mono-num font-bold text-slate-900 dark:text-slate-100">{val}</div>
+                </div>
+              ))}
+            </div>
+          </WidgetCard>
+        );
+
+      case 'company-football-field': {
+        if (!selectedCompany) return null;
+        const rows = [
+          { name: 'قیمت بازار', value: selectedCompany.company.currentPriceRial, color: '#64748b' },
+          { name: 'ارزش ذاتی DCF', value: selectedCompany.valuation.dcfIntrinsicPerShareRial, color: '#0f766e' },
+          { name: 'P/E نسبی', value: selectedCompany.valuation.peRelativePerShareRial, color: '#0284c7' },
+          { name: 'مدل DDM', value: selectedCompany.valuation.ddmPerShareRial, color: '#6366f1' },
+          { name: 'سناریوی نزولی', value: selectedCompany.scenarioValues.bearPerShareRial, color: '#e11d48' },
+          { name: 'سناریوی صعودی', value: selectedCompany.scenarioValues.bullPerShareRial, color: '#16a34a' },
+        ]
+          .filter((r) => r.value !== null && r.value > 0)
+          .map((r) => ({
+            ...r,
+            displayVal: unit === 'TOMAN' ? Math.round((r.value ?? 0) / 10) : r.value ?? 0,
+          }));
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            title={`مقایسه روش‌های ارزش‌گذاری (${selectedCompany.company.symbol})`}
+          >
+            <div className="h-64 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={rows} layout="vertical" margin={{ top: 5, right: 20, left: 30, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                  <XAxis type="number" tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(Number(v), 0)} />
+                  <YAxis type="category" dataKey="name" width={100} tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    content={
+                      <DashGlassTooltip
+                        valueFormatter={(val) => [`${formatNumber(val, 0)} ${unitLabelFa(unit)}`, 'ارزش هر سهم']}
+                      />
+                    }
+                  />
+                  <Bar dataKey="displayVal" radius={[0, 4, 4, 0]} isAnimationActive={false}>
+                    {rows.map((r, i) => (
+                      <Cell key={i} fill={r.color} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </WidgetCard>
+        );
+      }
+
+      case 'company-sensitivity-matrix': {
+        if (!selectedCompany) return null;
+        const baseWacc = selectedCompany.company.valuationParams.waccPct;
+        const baseG = selectedCompany.company.valuationParams.terminalGrowthPct;
+        const matrix = computeSensitivityMatrix({
+          company: selectedCompany.company,
+          baseFxRateRial: latestRates.freeUsd?.rateValueRial ?? 1_000_000,
+          waccValuesPct: [baseWacc - 2, baseWacc, baseWacc + 2],
+          terminalGrowthValuesPct: [Math.max(5, baseG - 2), baseG, baseG + 2],
+        });
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            title={`حساسیت WACC × g (${selectedCompany.company.symbol})`}
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full text-center text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200/70 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <th className="py-2">WACC ↓ / g →</th>
+                    {matrix[0]?.cells.map((c) => (
+                      <th key={c.g} className="py-2 font-mono-num">
+                        {formatPct(c.g, 1)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/80">
+                  {matrix.map((row) => (
+                    <tr key={row.wacc}>
+                      <td className="py-2 font-mono-num font-bold text-slate-700 dark:text-slate-300">
+                        {formatPct(row.wacc, 1)}
+                      </td>
+                      {row.cells.map((cell) => (
+                        <td key={cell.g} className="py-2 font-mono-num">
+                          {formatMoney(cell.valuePerShareRial, unit, { includeUnit: false })}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </WidgetCard>
+        );
+      }
+
+      case 'company-quality-pillars': {
+        if (!selectedCompany) return null;
+        const p = selectedCompany.quality.pillarScores;
+        const pillarData = [
+          { name: 'سودآوری', score: p.profitability },
+          { name: 'ثبات رشد', score: p.growthStability },
+          { name: 'FCF و کیفیت سود', score: p.fcfAndEarningsQuality },
+          { name: 'سلامت ترازنامه', score: p.balanceSheetHealth },
+          { name: 'مزیت رقابتی', score: p.economicMoat },
+          { name: 'تخصیص سرمایه', score: p.capitalAllocation },
+          { name: 'گزارش حسابرس', score: p.auditQuality },
+        ];
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            title={`۷ محور کیفیت کسب‌وکار (${selectedCompany.company.symbol}: ${formatNumber(selectedCompany.quality.qualityScore, 0)})`}
+          >
+            <div className="h-64 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={pillarData} layout="vertical" margin={{ top: 5, right: 20, left: 25, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                  <XAxis type="number" domain={[0, 100]} tick={{ fontSize: 11 }} />
+                  <YAxis type="category" dataKey="name" width={110} tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    content={
+                      <DashGlassTooltip valueFormatter={(val) => [`${formatNumber(val, 1)} از ۱۰۰`, 'امتیاز']} />
+                    }
+                  />
+                  <Bar dataKey="score" fill="#0f766e" radius={[0, 4, 4, 0]} isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </WidgetCard>
+        );
+      }
+
+      case 'company-liquidity-summary':
+        if (!selectedCompany) return null;
+        return (
+          <WidgetCard
+            key={w.id}
+            {...commonProps}
+            title={`نقدشوندگی (${selectedCompany.company.symbol})`}
+          >
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">امتیاز نقدشوندگی</div>
+                <div className="mt-1 font-mono-num text-lg font-bold text-teal-700 dark:text-teal-400">
+                  {formatNumber(selectedCompany.liquidity.score, 0)} از ۱۰۰
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">میانگین معاملات ۲۰ روزه</div>
+                <div className="mt-1 font-mono-num font-bold">
+                  {formatMoney(selectedCompany.liquidity.avgValue20dRial, unit, { compact: true })}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">گردش سهام شناور (۲۰ روزه)</div>
+                <div className="mt-1 font-mono-num font-bold">
+                  {formatPct(selectedCompany.liquidity.freeFloatTurnover20d, 2)}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">روزهای قفل صف (۶۰ روزه)</div>
+                <div className="mt-1 font-mono-num font-bold">
+                  {formatNumber(
+                    selectedCompany.liquidity.lockedBuyQueueDays60d +
+                      selectedCompany.liquidity.lockedSellQueueDays60d,
+                    0
+                  )}{' '}
+                  روز
+                </div>
+              </div>
+            </div>
+          </WidgetCard>
+        );
+
+      case 'fx-rates-overview': {
+        const freeVal = latestRates.freeUsd?.rateValueRial ?? 0;
+        const centerVal = latestRates.centerRemittanceUsd?.rateValueRial ?? 0;
+        const gapPct = freeVal > 0 && centerVal > 0 ? ((freeVal - centerVal) / centerVal) * 100 : null;
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3.5 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="flex items-center justify-between gap-1 text-slate-500 dark:text-slate-400">
+                  <span>دلار بازار آزاد</span>
+                  <DataFreshnessBadge observedAt={latestRates.freeUsd?.observedAt} label="دلار آزاد" />
+                </div>
+                <div className="mt-1.5 font-mono-num text-lg font-bold text-teal-700 dark:text-teal-400">
+                  {latestRates.freeUsd ? formatMoney(latestRates.freeUsd.rateValueRial, unit) : 'ناموجود'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3.5 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="flex items-center justify-between gap-1 text-slate-500 dark:text-slate-400">
+                  <span>حواله مرکز مبادله</span>
+                  <DataFreshnessBadge observedAt={latestRates.centerRemittanceUsd?.observedAt} label="حواله مرکز" />
+                </div>
+                <div className="mt-1.5 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {latestRates.centerRemittanceUsd
+                    ? formatMoney(latestRates.centerRemittanceUsd.rateValueRial, unit)
+                    : 'ناموجود'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3.5 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-slate-500 dark:text-slate-400">شکاف آزاد و حواله</div>
+                <div className="mt-1.5 font-mono-num text-lg font-bold text-amber-700 dark:text-amber-400">
+                  {formatPct(gapPct, 1)}
+                </div>
+              </div>
+            </div>
+          </WidgetCard>
+        );
+      }
+
+      case 'fx-history-chart':
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="h-64 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={fxChartData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                  <XAxis dataKey="jalaliDate" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(Number(v), 0)} />
+                  <Tooltip
+                    content={
+                      <DashGlassTooltip
+                        valueFormatter={(val, name) => [`${formatNumber(val, 0)} ${unitLabelFa(unit)}`, name]}
+                      />
+                    }
+                  />
+                  <Line type="monotone" dataKey="FREE" name="دلار آزاد" stroke="#0f766e" strokeWidth={2.5} isAnimationActive={false} />
+                  <Line type="monotone" dataKey="CENTER" name="حواله مرکز مبادله" stroke="#d97706" strokeWidth={2} isAnimationActive={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </WidgetCard>
+        );
+
+      case 'fx-sensitivity-chart':
+        return (
+          <WidgetCard key={w.id} {...commonProps} subtitle="برآورد اثر رشد ۲۰٪ نرخ ارز بر سود خالص صنایع">
+            <div className="h-64 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={fxSensRows} layout="vertical" margin={{ top: 5, right: 20, left: 30, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                  <XAxis type="number" tick={{ fontSize: 11 }} tickFormatter={(v) => `${toPersianDigits(v)}٪`} />
+                  <YAxis type="category" dataKey="labelFa" width={120} tick={{ fontSize: 10 }} />
+                  <Tooltip
+                    content={
+                      <DashGlassTooltip
+                        valueFormatter={(val) => [formatPct(val, 1, true), 'تغییر سود']}
+                      />
+                    }
+                  />
+                  <Bar dataKey="estimatedProfitImpactPct" name="تغییر سود" fill="#0f766e" radius={[0, 4, 4, 0]} isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </WidgetCard>
+        );
+
+      case 'gold-macro-gauge':
+        if (!goldGaugeEval) return null;
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">امتیاز کلان چشم‌انداز طلا</div>
+                <div className="mt-1 font-mono-num text-3xl font-extrabold text-amber-600 dark:text-amber-400">
+                  {formatNumber(goldGaugeEval.score, 0)} <span className="text-sm font-normal text-slate-500">از ۱۰۰</span>
+                </div>
+                <div className="mt-1 text-xs font-bold text-slate-800 dark:text-slate-200">
+                  {goldGaugeEval.regimeLabelFa}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div className="rounded-xl border border-slate-200/70 bg-white/55 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/45">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">اونس جهانی</div>
+                  <div className="font-mono-num font-bold">
+                    {data.goldMacro.goldUsdPerOz ? `${formatNumber(data.goldMacro.goldUsdPerOz, 0)} $` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200/70 bg-white/55 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/45">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">شاخص دلار DXY</div>
+                  <div className="font-mono-num font-bold">
+                    {formatNumber(data.goldMacro.dxyIndex, 2)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </WidgetCard>
+        );
+
+      case 'gold-bubble-table':
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200/70 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <th className="py-2">دارایی</th>
+                    <th className="py-2">قیمت بازار</th>
+                    <th className="py-2">ارزش ذاتی</th>
+                    <th className="py-2">حباب٪</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/80">
+                  {goldBubbleRows.map((row) => (
+                    <tr key={row.labelFa}>
+                      <td className="py-2.5 font-semibold text-slate-800 dark:text-slate-200">{row.labelFa}</td>
+                      <td className="py-2.5 font-mono-num">{formatMoney(row.spot, unit)}</td>
+                      <td className="py-2.5 font-mono-num">{formatMoney(row.intrinsic, unit)}</td>
+                      <td
+                        className={`py-2.5 font-mono-num font-bold ${
+                          (row.bubblePct ?? 0) > 5
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {formatPct(row.bubblePct, 1, true)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </WidgetCard>
+        );
+
+      case 'assets-comparison-chart': {
+        const seriesIds = (data.assetSeries ?? []).slice(0, 5);
+        const palette = ['#0f766e', '#0284c7', '#d97706', '#6366f1', '#e11d48'];
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="h-64 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={assetComp.chartSeries}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                  <XAxis dataKey="jalaliDate" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${toPersianDigits(v)}٪`} />
+                  <Tooltip
+                    content={
+                      <DashGlassTooltip valueFormatter={(val, name) => [formatPct(val, 1, true), name]} />
+                    }
+                  />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  {seriesIds.map((s, idx) => (
+                    <Line
+                      key={s.id}
+                      type="monotone"
+                      dataKey={`${s.id}_pct`}
+                      name={s.nameFa}
+                      stroke={palette[idx % palette.length]}
+                      strokeWidth={2}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
+                  ))}
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </WidgetCard>
+        );
+      }
+
+      case 'calendar-agm-timeline':
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200/70 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <th className="py-2">نماد</th>
+                    <th className="py-2">آخرین خرید</th>
+                    <th className="py-2">تاریخ مجمع</th>
+                    <th className="py-2">سود مصوب</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/80">
+                  {dividendEvents.slice(0, 6).map((ev) => (
+                    <tr key={ev.id}>
+                      <td className="py-2 font-bold">{ev.symbol}</td>
+                      <td className="py-2 font-mono-num">{formatJalaliDate(ev.lastTradingDateBeforeHalt)}</td>
+                      <td className="py-2 font-mono-num">{formatJalaliDate(ev.agmDate)}</td>
+                      <td className="py-2 font-mono-num text-teal-700 dark:text-teal-400">
+                        {formatMoney(ev.approvedDpsRial, unit)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </WidgetCard>
+        );
+
+      case 'portfolio-summary-kpis': {
+        const companyById = new Map(analyzedCompanies.map((a) => [a.company.id, a]));
+        let totalCost = 0;
+        let totalValue = 0;
+        let totalDiv = 0;
+        for (const h of data.portfolio ?? []) {
+          const ac = companyById.get(h.companyId);
+          const curPrice = ac?.company.currentPriceRial ?? h.avgBuyPriceRial;
+          totalCost += h.shares * h.avgBuyPriceRial;
+          totalValue += h.shares * curPrice;
+          totalDiv += h.receivedDividendsRial;
+        }
+        const totalReturnPct = totalCost > 0 ? ((totalValue + totalDiv - totalCost) / totalCost) * 100 : 0;
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">ارزش روز پرتفوی</div>
+                <div className="mt-1 font-mono-num text-base font-bold text-slate-900 dark:text-slate-100">
+                  {formatMoney(totalValue, unit, { compact: true })}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">بهای تمام‌شده</div>
+                <div className="mt-1 font-mono-num text-base font-bold text-slate-800 dark:text-slate-200">
+                  {formatMoney(totalCost, unit, { compact: true })}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">سود نقدی دریافتی</div>
+                <div className="mt-1 font-mono-num text-base font-bold text-teal-700 dark:text-teal-400">
+                  {formatMoney(totalDiv, unit, { compact: true })}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800 dark:bg-slate-950/45">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">بازده کل</div>
+                <div
+                  className={`mt-1 font-mono-num text-base font-bold ${
+                    totalReturnPct >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-rose-700 dark:text-rose-400'
+                  }`}
+                >
+                  {formatPct(totalReturnPct, 1, true)}
+                </div>
+              </div>
+            </div>
+          </WidgetCard>
+        );
+      }
+
+      default:
+        return (
+          <WidgetCard key={w.id} {...commonProps}>
+            <div className="py-4 text-xs text-slate-500 dark:text-slate-400">
+              {getWidgetDefinition(w.id)?.descriptionFa ?? 'ویجت آماده نمایش'}
+            </div>
+          </WidgetCard>
+        );
+    }
+  };
+
   return (
     <div className="space-y-6">
-      {/* FX Divergence / Stale Alerts if any */}
+      {/* Top Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+            داشبورد تحلیلی و مدیریتی بازار
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            ساختار ویجت‌محور — قابلیت جابه‌جایی با کشیدن (Drag)، تغییر اندازه و افزودن ویجت از تمام بخش‌ها
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setCatalogOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500"
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            <span>افزودن و مدیریت ویجت‌ها ({toPersianDigits(resolvedWidgets.length)})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={resetDashboardWidgets}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>بازگشت به چیدمان پیش‌فرض</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Live Source Health Errors (TSETMC / Codal) — No Silent Fallbacks */}
+      <SourceHealthBanner />
+
+      {/* FX Divergence Alert */}
       {fxAlerts.length > 0 && (
         <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300/70 bg-amber-50/75 px-4 py-3 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
           <div>
@@ -173,702 +1731,167 @@ export const DashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* Primary KPI Row: Market Size & Dollarized Cap */}
-      <section aria-label="اندازه و ارزش دلاری بازار">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-            اندازه و ارزش دلاری بازار سرمایه
-          </h2>
-          <button
-            type="button"
-            onClick={() => setAuditFormulaKey('MARKET_CAP_USD')}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:text-teal-800 dark:text-teal-400 dark:hover:text-teal-300"
-          >
-            <Calculator className="h-3.5 w-3.5" />
-            <span>ممیزی فرمول ارزش دلاری</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="glass-panel rounded-2xl border p-5">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              ارزش کل بورس و فرابورس
-            </div>
-            <div className="mt-2 whitespace-nowrap font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
-              {formatMoney(marketOverview.totalMarketCapRial, unit, { compact: true })}
-            </div>
-            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              <span className="whitespace-nowrap">بورس: {formatMoney(marketOverview.bourseCapRial, unit, { compact: true, includeUnit: false })}</span>
-              <span>·</span>
-              <span className="whitespace-nowrap">فرابورس: {formatMoney(marketOverview.farabourseCapRial, unit, { compact: true, includeUnit: false })}</span>
-            </div>
+      {/* Modular 12-Column Responsive Widget Grid */}
+      {resolvedWidgets.length === 0 ? (
+        <div className="glass-panel rounded-2xl border p-10 text-center space-y-3">
+          <div className="text-sm font-bold text-slate-800 dark:text-slate-200">
+            هیچ ویجتی در داشبورد فعال نیست
           </div>
-
-          <div className="glass-panel rounded-2xl border p-5">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-              <span>ارزش دلاری بازار (دلار آزاد)</span>
-              <HelpTip
-                title="ارزش دلاری بازار سرمایه"
-                description="کل ارزش بازار سهام بر نرخ روز دلار تقسیم می‌شود تا اندازه واقعی بورس فارغ از تورم ریالی مقایسه شود."
-                directionHint="ارزش دلاری پایین‌تر نسبت به میانگین تاریخی می‌تواند نشانه ارزندگی کل بازار باشد."
-              />
-            </div>
-            <div className="mt-2 whitespace-nowrap font-mono-num text-xl font-bold text-teal-700 dark:text-teal-400">
-              {formatUsd(marketOverview.dollarizedFreeUsd)}
-            </div>
-            <div className="mt-2 truncate text-[11px] text-slate-500 dark:text-slate-400">
-              مبنا: {latestRates.freeUsd ? formatMoney(latestRates.freeUsd.rateValueRial, unit) : 'ناموجود'} · {latestRates.freeUsd?.source ?? 'نامشخص'}
-            </div>
-          </div>
-
-          <div className="glass-panel rounded-2xl border p-5">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              ارزش دلاری بازار (حواله مرکز مبادله)
-            </div>
-            <div className="mt-2 whitespace-nowrap font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
-              {formatUsd(marketOverview.dollarizedCenterUsd)}
-            </div>
-            <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-              مبنا: {latestRates.centerRemittanceUsd ? formatMoney(latestRates.centerRemittanceUsd.rateValueRial, unit) : 'ناموجود'}
-            </div>
-          </div>
-
-          <div className="glass-panel rounded-2xl border p-5">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              ارزش معاملات روزانه و میانگین ۳۰ روزه
-            </div>
-            <div className="mt-2 whitespace-nowrap font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
-              {formatMoney(marketOverview.dailyTradingValueRial, unit, { compact: true })}
-            </div>
-            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              <span className="whitespace-nowrap">میانگین ۳۰ روزه: {formatMoney(marketOverview.avg30dTradingValueRial, unit, { compact: true, includeUnit: false })}</span>
-              <span>·</span>
-              <span className="whitespace-nowrap">{formatNumber(marketOverview.activeSymbolsCount, 0)} نماد فعال</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Market Valuation & Trading Breadth Grid */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Market Valuation (5 cols) */}
-        <div className="glass-panel lg:col-span-5 rounded-2xl border p-5">
-          <div className="flex items-center justify-between border-b border-slate-200/70 pb-3 dark:border-slate-800">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              شاخص‌های ارزش‌گذاری تجمیعی بازار
-            </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            از دکمه «افزودن و مدیریت ویجت‌ها» یا «بازگشت به چیدمان پیش‌فرض» برای چیدن داشبورد استفاده کنید.
+          </p>
+          <div className="flex justify-center gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setAuditFormulaKey('MARKET_AGGREGATE_PE')}
-              className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
+              onClick={() => setCatalogOpen(true)}
+              className="rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500"
             >
-              روش محاسبه P/E
+              انتخاب ویجت‌ها
+            </button>
+            <button
+              type="button"
+              onClick={resetDashboardWidgets}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
+            >
+              بازگشت به پیش‌فرض
             </button>
           </div>
-
-          <div className="mt-4 grid grid-cols-2 gap-4">
-            <div>
-              <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
-                <span>P/E تجمیعی کل بازار</span>
-                <HelpTip
-                  title="نسبت قیمت به سود کل بازار (Market P/E)"
-                  description="از تقسیم مجموع ارزش بازار کل شرکت‌ها بر مجموع سود خالص دوازده‌ماهه آن‌ها به دست می‌آید."
-                  directionHint="عدد پایین‌تر نسبت به میانگین ۵ و ۱۰ ساله نشان‌دهنده ارزندگی عمومی بورس است."
-                />
-              </div>
-              <div className="mt-1 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-50">
-                {formatNumber(marketOverview.aggregatePE, 2)}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                {marketOverview.peSourceNote || 'مجموع ارزش بازار ÷ مجموع سود خالص'}
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
-                <span>P/E بدون شرکت‌های زیان‌ده</span>
-                <HelpTip
-                  title="P/E تعدیل‌شده بدون زیان‌ده‌ها"
-                  description="در این شاخص شرکت‌های دارای سود خالص منفی حذف می‌شوند تا P/E کل بازار به‌صورت مصنوعی متورم نشود."
-                  directionHint="مقایسه این عدد با P/E کل بازار عمق زیان شرکت‌های مشکل‌دار بازار را نشان می‌دهد."
-                />
-              </div>
-              <div className="mt-1 font-mono-num text-2xl font-bold text-teal-700 dark:text-teal-400">
-                {formatNumber(marketOverview.exLossPE, 2)}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                P/E فوروارد برآوردی: {formatNumber(marketOverview.forwardMarketPE, 1)}
-              </div>
-            </div>
-          </div>
-
-          {/* 5Y / 10Y Historical Valuation Position Strip */}
-          <div className="mt-4 rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800/80 dark:bg-slate-950/45">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-slate-700 dark:text-slate-200">
-                جایگاه فعلی P/E در مقایسه تاریخی
-              </span>
-              <span
-                className={`font-mono-num font-bold ${
-                  peVs10yPct <= 0
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-amber-700 dark:text-amber-400'
-                }`}
-              >
-                {formatPct(peVs10yPct, 1, true)} نسبت به میانگین ۱۰ ساله
-              </span>
-            </div>
-            <div className="mt-2 grid grid-cols-3 gap-2 text-center text-[11px]">
-              <div className="rounded-lg bg-slate-100/80 px-2 py-1.5 dark:bg-slate-900/70">
-                <div className="text-slate-500 dark:text-slate-400">فعلی</div>
-                <div className="font-mono-num font-bold text-teal-700 dark:text-teal-400">
-                  {formatNumber(marketOverview.aggregatePE, 2)}
-                </div>
-              </div>
-              <div className="rounded-lg bg-slate-100/80 px-2 py-1.5 dark:bg-slate-900/70">
-                <div className="text-slate-500 dark:text-slate-400">میانگین ۵ ساله</div>
-                <div className="font-mono-num font-bold text-slate-800 dark:text-slate-200">
-                  {formatNumber(marketOverview.historical5yAvgPE, 2)}
-                </div>
-              </div>
-              <div className="rounded-lg bg-slate-100/80 px-2 py-1.5 dark:bg-slate-900/70">
-                <div className="text-slate-500 dark:text-slate-400">میانگین ۱۰ ساله</div>
-                <div className="font-mono-num font-bold text-slate-800 dark:text-slate-200">
-                  {formatNumber(marketOverview.historical10yAvgPE, 2)}
-                </div>
-              </div>
-            </div>
-            <div className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300">
-              جمع‌بندی ارزندگی کل بازار: <span className="font-semibold">{peDiscountLabel}</span>
-            </div>
-          </div>
-
-          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-200/70 pt-3 text-xs dark:border-slate-800">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                <span>نسبت P/S بازار</span>
-                <HelpTip
-                  title="نسبت قیمت به فروش کل بازار (P/S)"
-                  description="حاصل تقسیم مجموع ارزش بازار بورس بر مجموع درآمد فروش سالانه شرکت‌های بورسی است و نسبت به سود حسابداری ثبات بیشتری در شرایط تورمی دارد."
-                  directionHint="عدد کمتر نشان‌دهنده ارزان‌تر بودن هر واحد فروش در بورس است."
-                />
-              </span>
-              <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                {formatNumber(marketOverview.marketPriceToSales, 2)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                <span>ارزش بازار به GDP</span>
-                <HelpTip
-                  title="شاخص بافت (Market Cap / GDP)"
-                  description="نسبت ارزش کل بازار سهام به تولید ناخالص داخلی اسمی کشور؛ معیاری کلان برای سنجش عمق بازار سهام در اقتصاد."
-                  directionHint="مقادیر بسیار پایین‌تر از میانگین تاریخی معمولاً به معنای جا ماندن بازار سهام از رشد اسمی اقتصاد است."
-                />
-              </span>
-              <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                {formatPct(marketOverview.marketCapToGdpPct, 1)}
-              </span>
-            </div>
-          </div>
         </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {resolvedWidgets.map((w, idx) => renderWidget(w, idx))}
+        </div>
+      )}
 
-        {/* Trading Status Indicators + Per-Capita Power Graphic (7 cols) */}
-        <div className="glass-panel lg:col-span-7 space-y-4 rounded-2xl border p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-3 dark:border-slate-800">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              شاخص‌های وضعیت معاملات، ارزش و جریان پول حقیقی
-            </h3>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <span>{formatNumber(marketOverview.listedCompaniesCount, 0)} نماد تابلو</span>
-              {marketOverview.lastLiveSyncAt && (
-                <>
-                  <span>·</span>
-                  <span>آخرین همگام‌سازی: {formatJalaliDateTime(marketOverview.lastLiveSyncAt)}</span>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">شاخص کل</div>
-              <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
-                {formatNumber(marketOverview.tedpix, 0)}
+      {/* Widget Catalog Modal */}
+      {catalogOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="کاتالوگ و مدیریت ویجت‌های داشبورد"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          onClick={() => setCatalogOpen(false)}
+        >
+          <div
+            className="glass-popover max-h-[86vh] w-full max-w-4xl overflow-hidden rounded-2xl border border-slate-200/80 shadow-2xl dark:border-slate-700 flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200/70 px-5 py-4 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  افزودن و مدیریت ویجت‌های داشبورد ({toPersianDigits(WIDGET_CATALOG.length)} ویجت)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  ویجت‌های دلخواه خود را از صفحات تحلیلی مختلف به داشبورد پین یا از آن حذف کنید.
+                </p>
               </div>
-              <div
-                className={`mt-0.5 font-mono-num text-xs font-semibold ${
-                  marketOverview.tedpixDailyChangePct >= 0
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-rose-700 dark:text-rose-400'
-                }`}
+              <button
+                type="button"
+                onClick={() => setCatalogOpen(false)}
+                aria-label="بستن پنجره ویجت‌ها"
+                className="rounded-xl p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
               >
-                {formatPct(marketOverview.tedpixDailyChangePct, 2, true)}
-              </div>
+                <X className="h-5 w-5" />
+              </button>
             </div>
 
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">شاخص کل هم‌وزن</div>
-              <div className="mt-1 font-mono-num text-lg font-bold text-slate-900 dark:text-slate-100">
-                {formatNumber(marketOverview.equalWeightedIndex, 0)}
-              </div>
-              <div
-                className={`mt-0.5 font-mono-num text-xs font-semibold ${
-                  marketOverview.equalWeightedDailyChangePct >= 0
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-rose-700 dark:text-rose-400'
-                }`}
-              >
-                {formatPct(marketOverview.equalWeightedDailyChangePct, 2, true)}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">ارزش معاملات کل روز</div>
-              <div className="mt-1 whitespace-nowrap font-mono-num text-base font-bold text-slate-900 dark:text-slate-100 sm:text-lg">
-                {formatMoney(marketOverview.dailyTradingValueRial, unit, { compact: true })}
-              </div>
-              <div className="mt-0.5 whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400">
-                خرید حقیقی: {formatMoney(marketOverview.retailBuyValueRial, unit, { compact: true, includeUnit: false })}
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
-                <span>ورود/خروج پول حقیقی</span>
-                <HelpTip
-                  title="خالص ورود یا خروج پول حقیقی"
-                  description="اختلاف ارزش خرید و فروش معامله‌گران حقیقی در کل سهام و حق‌تقدم بازار بدون احتساب اوراق بدهی و صندوق‌های درآمد ثابت."
-                  directionHint="عدد مثبت یعنی حقیقی‌ها در حال خرید خالص از حقوقی‌ها بوده‌اند."
-                />
-              </div>
-              <div
-                className={`mt-1 whitespace-nowrap font-mono-num text-base font-bold sm:text-lg ${
-                  marketOverview.retailNetMoneyFlowRial >= 0
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-rose-700 dark:text-rose-400'
-                }`}
-              >
-                {formatMoney(marketOverview.retailNetMoneyFlowRial, unit, { compact: true })}
-              </div>
-              <div className="mt-0.5 whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400">
-                فروش حقیقی: {formatMoney(marketOverview.retailSellValueRial, unit, { compact: true, includeUnit: false })}
-              </div>
-            </div>
-          </div>
-
-          {/* Buyer vs Seller Per-Capita Power Graphic */}
-          {(() => {
-            const buyCap = marketOverview.retailBuyPerCapitaRial ?? 0;
-            const sellCap = marketOverview.retailSellPerCapitaRial ?? 0;
-            const sumCap = buyCap + sellCap;
-            const buySharePct = sumCap > 0 ? Math.max(10, Math.min(90, (buyCap / sumCap) * 100)) : 50;
-            const sellSharePct = 100 - buySharePct;
-            const ratio = marketOverview.buyerToSellerPowerRatio;
-            const buyersStronger = ratio !== null && ratio >= 1;
-            return (
-              <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3.5 dark:border-slate-800/80 dark:bg-slate-950/45">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
-                    <span>ترازوی قدرت خریدار به فروشنده و سرانه معاملات حقیقی</span>
-                    <HelpTip
-                      title="سرانه خرید/فروش و قدرت خریدار"
-                      description="سرانه خرید یعنی به‌طور میانگین هر کد حقیقی خریدار چه مبلغی خرید کرده است. تقسیم سرانه خرید بر سرانه فروش، قدرت خریدار به فروشنده را می‌سازد."
-                      directionHint="نسبت بالای ۱ نشان می‌دهد در روز مورد بررسی دست خریدار قوی‌تر از فروشنده بوده است."
-                    />
-                  </div>
-                  <div
-                    className={`font-mono-num font-bold ${
-                      buyersStronger
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-rose-700 dark:text-rose-400'
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200/70 px-5 py-3 dark:border-slate-800">
+              {CATEGORY_TABS.map((tab) => {
+                const active = catalogCategory === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setCatalogCategory(tab.key)}
+                    className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      active
+                        ? 'bg-teal-700 text-white dark:bg-teal-600'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white'
                     }`}
                   >
-                    قدرت خریدار به فروشنده: {ratio !== null ? formatNumber(ratio, 2) : 'ناموجود'}{' '}
-                    ({ratio !== null ? (buyersStronger ? 'غلبه خریدار' : 'غلبه فروشنده') : 'بدون داده'})
-                  </div>
-                </div>
+                    {tab.labelFa}
+                  </button>
+                );
+              })}
+            </div>
 
-                <div className="mt-2.5 flex items-center justify-between gap-4 text-xs">
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400">سرانه خرید حقیقی: </span>
-                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
-                      {marketOverview.retailBuyPerCapitaRial !== null
-                        ? formatMoney(marketOverview.retailBuyPerCapitaRial, unit, { compact: true })
-                        : 'ناموجود'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400">سرانه فروش حقیقی: </span>
-                    <span className="font-mono-num font-bold text-rose-700 dark:text-rose-400">
-                      {marketOverview.retailSellPerCapitaRial !== null
-                        ? formatMoney(marketOverview.retailSellPerCapitaRial, unit, { compact: true })
-                        : 'ناموجود'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Bidirectional Tug-of-War Graphic */}
-                <div className="mt-2 flex h-3 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+            <div className="grid grid-cols-1 gap-3 overflow-y-auto p-5 sm:grid-cols-2">
+              {filteredCatalog.map((def) => {
+                const pinned = isWidgetPinned(def.id);
+                return (
                   <div
-                    className="h-full bg-emerald-600 transition-all dark:bg-emerald-500"
-                    style={{ width: `${buySharePct.toFixed(1)}%` }}
-                    title={`قدرت خریدار (${formatPct(buySharePct, 0)})`}
-                  />
-                  <div
-                    className="h-full bg-rose-600 transition-all dark:bg-rose-500"
-                    style={{ width: `${sellSharePct.toFixed(1)}%` }}
-                    title={`قدرت فروشنده (${formatPct(sellSharePct, 0)})`}
-                  />
-                </div>
-              </div>
-            );
-          })()}
+                    key={def.id}
+                    className={`flex flex-col justify-between gap-3 rounded-xl border p-4 text-xs ${
+                      pinned
+                        ? 'border-teal-500/60 bg-teal-50/50 dark:border-teal-600/60 dark:bg-teal-950/30'
+                        : 'border-slate-200/80 bg-white/70 dark:border-slate-800 dark:bg-slate-900/60'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="font-bold text-slate-900 dark:text-slate-100">{def.titleFa}</div>
+                        <span className="shrink-0 rounded-md bg-slate-200/80 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                          {def.sourceSectionLabelFa}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 leading-5 text-slate-600 dark:text-slate-300">{def.descriptionFa}</p>
+                    </div>
 
-          <div className="grid grid-cols-2 gap-3 border-t border-slate-200/70 pt-3 text-xs sm:grid-cols-4 dark:border-slate-800">
-            <div>
-              <div className="text-slate-500 dark:text-slate-400">مثبت / منفی</div>
-              <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                {formatNumber(marketOverview.positiveSymbolsCount, 0)} / {formatNumber(marketOverview.negativeSymbolsCount, 0)}
-              </div>
-            </div>
-            <div>
-              <div className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                <span>صف خرید / فروش</span>
-                <HelpTip
-                  title="شمارش صف خرید و فروش سهام"
-                  description="نمادهای بازار اصلی سهام که در آستانه حداکثر یا حداقل قیمت مجاز روز قفل شده‌اند."
-                />
-              </div>
-              <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                {formatNumber(marketOverview.buyQueuesCount, 0)} / {formatNumber(marketOverview.sellQueuesCount, 0)}
-              </div>
-            </div>
-            <div>
-              <div className="text-slate-500 dark:text-slate-400">ارزش صف خرید / فروش</div>
-              <div className="mt-1 font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
-                {formatMoney(marketOverview.buyQueuesValueRial, unit, { compact: true, includeUnit: false })} /{' '}
-                <span className="text-rose-700 dark:text-rose-400">
-                  {formatMoney(marketOverview.sellQueuesValueRial, unit, { compact: true, includeUnit: false })}
-                </span>
-              </div>
-            </div>
-            <div>
-              <div className="text-slate-500 dark:text-slate-400">بالای MA50 / MA200</div>
-              <div className="mt-1 font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                {formatPct(marketOverview.aboveMa50Pct, 0)} / {formatPct(marketOverview.aboveMa200Pct, 0)}
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Historical Interactive Market Chart */}
-      <section className="glass-panel rounded-2xl border p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/70 pb-4 dark:border-slate-800">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              نمودارهای تاریخی بازار سرمایه
-            </h3>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              {chartMetric === 'MARKET_CAP_USD'
-                ? `مبنای نرخ ارز محاسبه ارزش دلاری: ${usdBasis === 'FREE' ? 'دلار آزاد' : 'حواله مرکز مبادله'}`
-                : chartMetric === 'MARKET_CAP_LOCAL' || chartMetric === 'TRADING_FLOW'
-                ? '۱ همت = ۱٬۰۰۰ میلیارد تومان (۱۰^۱۳ ریال)'
-                : `واحد نمایش مبالغ: ${unitLabelFa(unit)}`}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Metric Selector */}
-            <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80">
-              {(
-                [
-                  ['MARKET_CAP_USD', 'ارزش دلاری'],
-                  ['MARKET_CAP_LOCAL', 'ارزش بازار'],
-                  ['MARKET_PE', 'P/E بازار'],
-                  ['INDICES', 'شاخص کل و هم‌وزن'],
-                  ['TRADING_FLOW', 'ارزش معاملات و پول حقیقی'],
-                ] as [ChartMetric, string][]
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setChartMetric(key)}
-                  className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                    chartMetric === key
-                      ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
-                      : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {chartMetric === 'MARKET_CAP_USD' && (
-              <div className="flex items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80">
-                <button
-                  type="button"
-                  onClick={() => setUsdBasis('FREE')}
-                  className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                    usdBasis === 'FREE'
-                      ? 'bg-teal-700 text-white'
-                      : 'text-slate-600 hover:bg-white/60 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white'
-                  }`}
-                >
-                  دلار آزاد
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUsdBasis('CENTER')}
-                  className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                    usdBasis === 'CENTER'
-                      ? 'bg-teal-700 text-white'
-                      : 'text-slate-600 hover:bg-white/60 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white'
-                  }`}
-                >
-                  مرکز مبادله
-                </button>
-              </div>
-            )}
-
-            {/* Timeframe Selector */}
-            <div className="flex items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80">
-              {(['1Y', '3Y', '5Y', '10Y'] as TimeRange[]).map((tr) => (
-                <button
-                  key={tr}
-                  type="button"
-                  onClick={() => setTimeRange(tr)}
-                  className={`whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
-                    timeRange === tr
-                      ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
-                      : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white'
-                  }`}
-                >
-                  {tr === '1Y' ? '۱ سال' : tr === '3Y' ? '۳ سال' : tr === '5Y' ? '۵ سال' : '۱۰ سال'}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-4 h-72 w-full" dir="ltr">
-          <ResponsiveContainer width="100%" height="100%">
-            {chartMetric === 'MARKET_CAP_USD' ? (
-              <AreaChart data={filteredHistory}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${toPersianDigits(v)}B$`} />
-                <Tooltip
-                  wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                  content={
-                    <DashGlassTooltip
-                      valueFormatter={(value) => [`${formatNumber(value, 1)} میلیارد دلار`, 'ارزش دلاری بازار']}
-                    />
-                  }
-                />
-                <Area
-                  type="monotone"
-                  dataKey="usdCapBillions"
-                  name="ارزش دلاری بازار"
-                  stroke="#0f766e"
-                  fill="#0f766e"
-                  fillOpacity={0.14}
-                  strokeWidth={2}
-                  isAnimationActive={false}
-                />
-              </AreaChart>
-            ) : chartMetric === 'MARKET_CAP_LOCAL' ? (
-              <AreaChart data={filteredHistory}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
-                <Tooltip
-                  wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                  content={
-                    <DashGlassTooltip
-                      valueFormatter={(value) => [`${formatNumber(value, 1)} همت`, 'ارزش کل بازار']}
-                    />
-                  }
-                />
-                <Area
-                  type="monotone"
-                  dataKey="totalCapHemmat"
-                  name="ارزش کل بازار"
-                  stroke="#0284c7"
-                  fill="#0284c7"
-                  fillOpacity={0.14}
-                  strokeWidth={2}
-                  isAnimationActive={false}
-                />
-              </AreaChart>
-            ) : chartMetric === 'MARKET_PE' ? (
-              <LineChart data={filteredHistory}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
-                <Tooltip
-                  wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                  content={
-                    <DashGlassTooltip
-                      valueFormatter={(val, name) => [formatNumber(val, 2), name]}
-                    />
-                  }
-                />
-                <Line type="monotone" dataKey="marketPE" name="P/E کل بازار" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 3 }} isAnimationActive={false} />
-                <Line type="monotone" dataKey="exLossPE" name="P/E بدون زیان‌ده" stroke="#d97706" strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
-              </LineChart>
-            ) : chartMetric === 'INDICES' ? (
-              <LineChart data={filteredHistory}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(Number(v), 0)} />
-                <Tooltip
-                  wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                  content={
-                    <DashGlassTooltip
-                      valueFormatter={(val, name) => [formatNumber(val, 0), name]}
-                    />
-                  }
-                />
-                <Line type="monotone" dataKey="tedpix" name="شاخص کل" stroke="#0f766e" strokeWidth={2.5} isAnimationActive={false} />
-                <Line type="monotone" dataKey="equalWeighted" name="هم‌وزن" stroke="#6366f1" strokeWidth={2} isAnimationActive={false} />
-              </LineChart>
-            ) : (
-              <BarChart data={filteredHistory}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
-                <Tooltip
-                  wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                  content={
-                    <DashGlassTooltip
-                      valueFormatter={(val, name) => [`${formatNumber(val, 2)} همت`, name]}
-                    />
-                  }
-                />
-                <Bar dataKey="dailyValHemmat" name="ارزش معاملات (همت)" fill="#0f766e" radius={[4, 4, 0, 0]} isAnimationActive={false} />
-              </BarChart>
-            )}
-          </ResponsiveContainer>
-        </div>
-      </section>
-
-      {/* Bottom Two-Column Summary: Top Screened Opportunities + Upcoming Dividends */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="glass-panel lg:col-span-7 rounded-2xl border p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-3 dark:border-slate-800">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              {watchlist.length > 0 ? 'منتخب واچ‌لیست و ارزش‌گذاری بنیادی' : 'منتخب تحلیل بنیادی شرکت‌ها'}
-            </h3>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setActiveSection('data-management')}
-                className="text-xs font-medium text-slate-600 hover:text-teal-700 hover:underline dark:text-slate-300 dark:hover:text-teal-400"
-              >
-                انتخاب سهم از کل بورس
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveSection('screener')}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
-              >
-                <span>مشاهده ماتریس چهارگانه</span>
-                <ArrowUpLeft className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead>
-                <tr className="border-b border-slate-200/70 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <th className="py-2.5 font-medium">نماد / شرکت</th>
-                  <th className="py-2.5 font-medium">امتیاز کیفیت</th>
-                  <th className="py-2.5 font-medium">قیمت ({unitLabelFa(unit)})</th>
-                  <th className="py-2.5 font-medium">ارزش ذاتی</th>
-                  <th className="py-2.5 font-medium">حاشیه امنیت <HelpTip title="حاشیه امنیت (MOS)" description="درصد تخفیف قیمت فعلی نسبت به ارزش ذاتی برآوردی شرکت است." directionHint="حاشیه امنیت بالاتر از ۲۵٪ معمولاً محدوده ایمن‌تری برای ورود محسوب می‌شود." /></th>
-                  <th className="py-2.5 font-medium">وضعیت چهارگانه</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/80">
-                {topOpportunities.map((item) => (
-                  <tr key={item.company.id} className="hover:bg-slate-100/50 dark:hover:bg-slate-800/40">
-                    <td className="py-2.5">
+                    <div className="flex items-center justify-between gap-2 border-t border-slate-200/60 pt-2.5 dark:border-slate-800">
                       <button
                         type="button"
-                        onClick={() => openCompanyDetail(item.company.id)}
-                        className="text-right font-bold text-teal-700 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
+                        onClick={() => {
+                          setCatalogOpen(false);
+                          setActiveSection(def.sourceSection);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-teal-700 dark:text-slate-400 dark:hover:text-teal-300"
                       >
-                        {item.company.symbol}
+                        <ExternalLink className="h-3 w-3" />
+                        <span>رفتن به صفحه</span>
                       </button>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.company.nameFa}</div>
-                    </td>
-                    <td className="py-2.5 font-mono-num font-semibold">{formatNumber(item.quality.qualityScore, 0)}</td>
-                    <td className="py-2.5 font-mono-num">{formatMoney(item.company.currentPriceRial, unit, { includeUnit: false })}</td>
-                    <td className="py-2.5 font-mono-num font-semibold">
-                      {formatMoney(item.valuation.primaryIntrinsicPerShareRial, unit, { includeUnit: false })}
-                    </td>
-                    <td
-                      className={`py-2.5 font-mono-num font-semibold ${
-                        (item.valuation.marginOfSafetyPct ?? 0) >= 25
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : (item.valuation.marginOfSafetyPct ?? 0) < 10
-                          ? 'text-rose-700 dark:text-rose-400'
-                          : 'text-amber-700 dark:text-amber-400'
-                      }`}
-                    >
-                      {formatPct(item.valuation.marginOfSafetyPct, 1, true)}
-                    </td>
-                    <td className="py-2.5 text-slate-700 dark:text-slate-300">{item.quadrantLabelFa}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleDashboardWidget(def.id, def.defaultSettings)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-semibold transition-colors ${
+                          pinned
+                            ? 'border border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-900/70 dark:hover:text-white'
+                            : 'bg-teal-700 text-white hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500'
+                        }`}
+                      >
+                        {pinned ? (
+                          <>
+                            <PinOff className="h-3.5 w-3.5" />
+                            <span>حذف از داشبورد</span>
+                          </>
+                        ) : (
+                          <>
+                            <Pin className="h-3.5 w-3.5" />
+                            <span>افزودن به داشبورد</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-slate-200/70 px-5 py-3 text-xs dark:border-slate-800">
+              <span className="text-slate-500 dark:text-slate-400">
+                تعداد ویجت‌های فعال: {toPersianDigits(resolvedWidgets.length)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCatalogOpen(false)}
+                className="rounded-xl bg-slate-900 px-4 py-1.5 font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-teal-600 dark:hover:bg-teal-500"
+              >
+                بستن
+              </button>
+            </div>
           </div>
         </div>
-
-        <div className="glass-panel lg:col-span-5 rounded-2xl border p-5">
-          <div className="flex items-center justify-between border-b border-slate-200/70 pb-3 dark:border-slate-800">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              مجامع و تقسیم سودهای پیش‌رو
-            </h3>
-            <button
-              type="button"
-              onClick={() => setActiveSection('calendar')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
-            >
-              <span>تقویم شمسی</span>
-              <ArrowUpLeft className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="mt-3 divide-y divide-slate-200/60 dark:divide-slate-800/80">
-            {upcomingDividends.map((ev) => (
-              <div key={ev.id} className="flex items-center justify-between gap-3 py-3 text-xs">
-                <div>
-                  <div className="font-bold text-slate-900 dark:text-slate-100">
-                    {ev.symbol} · {ev.companyNameFa}
-                  </div>
-                  <div className="mt-1 text-slate-500 dark:text-slate-400">
-                    آخرین روز خرید: {formatJalaliDate(ev.lastTradingDateBeforeHalt)} · مجمع: {formatJalaliDate(ev.agmDate)}
-                  </div>
-                </div>
-                <div className="shrink-0 text-left">
-                  <div className="font-mono-num font-bold text-teal-700 dark:text-teal-400">
-                    DPS: {formatMoney(ev.approvedDpsRial, unit)}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                    تقسیم: {formatPct(ev.payoutRatioPct, 0)}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+      )}
     </div>
   );
 };

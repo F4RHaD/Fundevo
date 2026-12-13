@@ -11,7 +11,9 @@ import {
 } from 'recharts';
 import { ArrowDown, ArrowUp, ArrowUpDown, Flame, RotateCcw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { DataFreshnessBadge } from '../components/DataFreshnessBadge';
 import { HelpTip } from '../components/HelpTip';
+import { WidgetCard } from '../components/WidgetCard';
 import {
   displayAmountToRial,
   formatMoney,
@@ -138,7 +140,14 @@ export const FxSensitivityPage: React.FC = () => {
       {/* Live Benchmark FX Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="glass-panel rounded-2xl border p-5">
-          <div className="text-xs text-slate-500 dark:text-slate-400">نرخ روز دلار آزاد</div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-slate-500 dark:text-slate-400">نرخ روز دلار آزاد</span>
+            <DataFreshnessBadge
+              observedAt={data.latestRates.freeUsd?.observedAt}
+              label="دلار آزاد"
+              source={data.latestRates.freeUsd?.source}
+            />
+          </div>
           <div className="mt-2 font-mono-num text-xl font-bold text-teal-700 dark:text-teal-400">
             {formatMoney(freeUsdRial, unit)}
           </div>
@@ -148,7 +157,14 @@ export const FxSensitivityPage: React.FC = () => {
         </div>
 
         <div className="glass-panel rounded-2xl border p-5">
-          <div className="text-xs text-slate-500 dark:text-slate-400">نرخ حواله مرکز مبادله (مبنای تسعیر شرکت‌ها)</div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-slate-500 dark:text-slate-400">نرخ حواله مرکز مبادله (مبنای تسعیر شرکت‌ها)</span>
+            <DataFreshnessBadge
+              observedAt={data.latestRates.centerRemittanceUsd?.observedAt}
+              label="حواله مرکز مبادله"
+              source={data.latestRates.centerRemittanceUsd?.source}
+            />
+          </div>
           <div className="mt-2 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
             {formatMoney(centerUsdRial, unit)}
           </div>
@@ -307,14 +323,12 @@ export const FxSensitivityPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Comparative Industry FX Sensitivity Chart */}
-      <section className="glass-panel rounded-2xl border p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            مقایسه اثر شوک نرخ ارز ({formatPct(shockPct, 1, true)}) بر فروش و سود خالص صنایع
-          </h3>
-          <span className="text-xs text-slate-500 dark:text-slate-400">بر حسب درصد تغییر برآوردی</span>
-        </div>
+      {/* Comparative Industry FX Sensitivity Chart wrapped in WidgetCard */}
+      <WidgetCard
+        widgetId="fx-sensitivity-chart"
+        title={`مقایسه اثر شوک نرخ ارز (${formatPct(shockPct, 1, true)}) بر فروش و سود خالص صنایع`}
+        subtitle="بر حسب درصد تغییر برآوردی"
+      >
         <div className="h-80 w-full" dir="ltr">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={results} margin={{ top: 10, right: 20, left: 10, bottom: 35 }}>
@@ -366,7 +380,7 @@ export const FxSensitivityPage: React.FC = () => {
             </BarChart>
           </ResponsiveContainer>
         </div>
-      </section>
+      </WidgetCard>
 
       {/* Sortable Industry Matrix Table */}
       <section className="glass-panel rounded-2xl border p-5">

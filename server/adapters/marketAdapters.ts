@@ -7,44 +7,79 @@ import type {
   IndustryType,
   MarketUniverseStock,
 } from '../../src/domain/types';
-import { db, type LiveMarketSnapshot } from '../db';
+import type { CodalAnnouncementItem } from '../../src/types/api';
+import {
+  isSecondaryBoardSymbol,
+  normalizeFaText as normalizeFaShared,
+  reconcileCompanyWithMarketTick,
+} from '../../src/domain/widgets';
+import { db, DEFAULT_SOURCE_HEALTH, type LiveMarketSnapshot } from '../db';
+import { proxyFetchText } from './httpClient';
 
 const TIMEOUT_MS = Number(process.env.DATA_ADAPTER_TIMEOUT_MS || 8500);
+
+function recordSourceHealth(
+  id: string,
+  ok: boolean,
+  errorMessage: string | null,
+  recordsCount = 0
+) {
+  const now = new Date().toISOString();
+  const existing = db.getSourceStatuses().find((s) => s.id === id);
+  const def = DEFAULT_SOURCE_HEALTH.find((d) => d.id === id) ?? {
+    id,
+    labelFa: id,
+    critical: false,
+    status: 'IDLE' as const,
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    errorMessage: null,
+    recordsCount: 0,
+  };
+  db.upsertSourceHealth({
+    ...def,
+    ...existing,
+    id,
+    labelFa: def.labelFa,
+    critical: def.critical,
+    status: ok ? 'OK' : 'ERROR',
+    lastAttemptAt: now,
+    lastSuccessAt: ok ? now : existing?.lastSuccessAt ?? null,
+    errorMessage: ok ? null : errorMessage || 'خطای نامشخص در دریافت داده از وب‌سرویس',
+    recordsCount: ok ? recordsCount : existing?.recordsCount ?? 0,
+  });
+}
 
 async function fetchWithRetry(
   url: string,
   retries = 1,
   extraHeaders?: Record<string, string>
 ): Promise<{ ok: boolean; text: string; status: number }> {
+  const proxyConfig = db.getSettings().proxyConfig;
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(url, {
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: {
-          'User-Agent': 'Fundevo-Desktop/1.0',
-          Accept: 'application/json, text/csv, text/plain, */*',
-          ...extraHeaders,
-        },
+      return await proxyFetchText(url, {
+        timeoutMs: TIMEOUT_MS,
+        headers: extraHeaders,
+        proxyConfig,
       });
-      const text = await res.text();
-      return { ok: res.ok, text, status: res.status };
     } catch (err) {
       lastErr = err;
       if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 350 * Math.pow(2, attempt)));
+        await new Promise((r) => setTimeout(r, 250 * Math.pow(2, attempt)));
       }
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('خطای اتصال شبکه');
 }
 
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 const TSETMC_HEADERS = {
   Referer: 'https://tsetmc.com/',
   Origin: 'https://tsetmc.com',
 };
+
+let cachedSectorData: { fetchedAt: number; map: Map<string, string> } | null = null;
 
 interface TablooLatestItem {
   symbol: string;
@@ -279,6 +314,7 @@ export async function syncExchangeRateAdapters(): Promise<{
         }
       }
 
+      recordSourceHealth('fx_free', freeUsdSynced, freeUsdSynced ? null : 'پاسخ معتبری برای دلار آزاد دریافت نشد', addedRates.length);
       db.logSync({
         sourceName: res.source,
         status: 'SUCCESS',
@@ -286,18 +322,20 @@ export async function syncExchangeRateAdapters(): Promise<{
         recordsAffected: addedRates.length + 2,
       });
     } else {
+      recordSourceHealth('fx_free', false, 'پاسخ معتبری از Tabloo و Iran-Market دریافت نشد', 0);
       db.logSync({
         sourceName: 'Tabloo / Iran-Market',
-        status: 'FALLBACK_OFFLINE',
-        message: 'پاسخ معتبری از Tabloo و Iran-Market دریافت نشد؛ نرخ‌های فعلی حفظ شدند',
+        status: 'ERROR',
+        message: 'پاسخ معتبری از Tabloo و Iran-Market دریافت نشد',
         recordsAffected: 0,
       });
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'عدم دسترسی به مخزن نرخ ارز';
+    recordSourceHealth('fx_free', false, msg, 0);
     db.logSync({
       sourceName: 'Tabloo / Iran-Market',
-      status: 'FALLBACK_OFFLINE',
+      status: 'ERROR',
       message: `خطا در دریافت از Tabloo/Iran-Market (${msg})`,
       recordsAffected: 0,
     });
@@ -318,6 +356,7 @@ export async function syncExchangeRateAdapters(): Promise<{
         const items = json.data?.boards?.flatMap((b) => b.items ?? []) ?? [];
         const usdItem = items.find((i) => i.slug === 'usd-exchange-rate');
         if (usdItem?.price && usdItem.price > 10_000) {
+          freeUsdSynced = true;
           const rateRial = Math.round(usdItem.price * 10);
           const rec: ExchangeRateRecord = {
             id: `fx-free-tindex-${Date.now()}`,
@@ -334,6 +373,7 @@ export async function syncExchangeRateAdapters(): Promise<{
           };
           db.insertExchangeRate(rec);
           addedRates.push(rec);
+          recordSourceHealth('fx_free', true, null, 1);
           db.logSync({
             sourceName: 'Tindex Boards',
             status: 'SUCCESS',
@@ -347,7 +387,7 @@ export async function syncExchangeRateAdapters(): Promise<{
     }
   }
 
-  // 2. ICE Center Rate Official JSON API (works from Iranian IPs; 403 outside Iran)
+  // 2. ICE Center Rate Official JSON API (works from Iranian IPs or Iranian proxy)
   const iceLatestUrl =
     process.env.ICE_FX_URL || 'https://api.ice.ir/api/v1/markets/2/currencies/history/latest/?lang=fa';
   try {
@@ -408,30 +448,35 @@ export async function syncExchangeRateAdapters(): Promise<{
           db.insertExchangeRate(recBuy);
           addedRates.push(recBuy);
         }
+        const iceAdded = addedRates.filter((r) => r.rateType !== 'FREE_MARKET_USD').length;
+        recordSourceHealth('fx_ice', true, null, iceAdded);
         db.logSync({
           sourceName: 'مرکز مبادله (api.ice.ir)',
           status: 'SUCCESS',
           message: 'نرخ حواله و خرید دلار مرکز مبادله با موفقیت به‌روزرسانی شد',
-          recordsAffected: addedRates.filter((r) => r.rateType !== 'FREE_MARKET_USD').length,
+          recordsAffected: iceAdded,
         });
       }
     } else {
+      const errMsg =
+        res.status === 403
+          ? 'دسترسی به api.ice.ir با خطای 403 مسدود است (در خارج از ایران نیازمند پراکسی است)'
+          : `پاسخ نامعتبر از مرکز مبادله (HTTP ${res.status})`;
+      recordSourceHealth('fx_ice', false, errMsg, 0);
       db.logSync({
         sourceName: 'مرکز مبادله (api.ice.ir)',
-        status: 'FALLBACK_OFFLINE',
-        message:
-          res.status === 403
-            ? 'دسترسی مستقیم به api.ice.ir از خارج از ایران محدود است؛ نرخ معتبر ۱۹۹٬۵۲۴ تومان حفظ شد'
-            : `وضعیت ${res.status} از مرکز مبادله — نرخ ذخیره‌شده حفظ شد`,
+        status: 'ERROR',
+        message: errMsg,
         recordsAffected: 0,
       });
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'عدم دسترسی';
+    recordSourceHealth('fx_ice', false, msg, 0);
     db.logSync({
       sourceName: 'مرکز مبادله (api.ice.ir)',
-      status: 'FALLBACK_OFFLINE',
-      message: `عدم دسترسی به api.ice.ir (${msg}) — نرخ معتبر ذخیره‌شده حفظ شد`,
+      status: 'ERROR',
+      message: `عدم دسترسی به api.ice.ir (${msg})`,
       recordsAffected: 0,
     });
   }
@@ -442,7 +487,7 @@ export async function syncExchangeRateAdapters(): Promise<{
     message:
       addedRates.length > 0
         ? `${addedRates.length} نرخ جدید ثبت شد و سری‌های تاریخی طلا، سکه و دلار به‌روز شدند`
-        : 'نرخ‌های معتبر روز بررسی و تایید شدند (Tabloo / ICE).',
+        : 'بررسی منابع نرخ ارز انجام شد (وضعیت دقیق در پنل سلامت منابع قابل مشاهده است).',
     addedRates,
   };
 }
@@ -607,6 +652,13 @@ export async function syncAssetBenchmarks(): Promise<{
     // Non-critical backup refresh
   }
 
+  const benchmarksOk = housingStatus === 'SUCCESS' || autoStatus === 'SUCCESS';
+  recordSourceHealth(
+    'benchmarks',
+    benchmarksOk,
+    benchmarksOk ? null : 'عدم دسترسی به داده‌های مسکن یا خودرو',
+    (housingStatus === 'SUCCESS' ? 1 : 0) + (autoStatus === 'SUCCESS' ? 1 : 0)
+  );
   return { housingStatus, autoStatus, equityBoardStatus };
 }
 
@@ -639,29 +691,46 @@ export async function syncMarketUniverseFromTsetmc(): Promise<{
   allMarketSellQueuesCount?: number;
   buyQueuesValueRial?: number;
   sellQueuesValueRial?: number;
+  error?: string;
 }> {
   const mwUrl =
     'https://cdn.tsetmc.com/api/ClosingPrice/GetMarketWatch?market=0&industrialGroup=&paperTypes%5B0%5D=1&paperTypes%5B1%5D=2&showTraded=false&withBestLimits=true';
   const staticUrl = 'https://cdn.tsetmc.com/api/StaticData/GetStaticData';
+  const needStaticRefresh =
+    !cachedSectorData || Date.now() - cachedSectorData.fetchedAt > 12 * 3600_000;
 
   try {
-    const mwRes = await fetchWithRetry(mwUrl, 1, TSETMC_HEADERS);
-    await delay(160);
-    const stRes = await fetchWithRetry(staticUrl, 0, TSETMC_HEADERS).catch(() => ({ ok: false, text: '', status: 0 }));
+    const [mwSettled, stSettled] = await Promise.allSettled([
+      fetchWithRetry(mwUrl, 1, TSETMC_HEADERS),
+      needStaticRefresh
+        ? fetchWithRetry(staticUrl, 0, TSETMC_HEADERS)
+        : Promise.resolve({ ok: false, text: '', status: 200 }),
+    ]);
 
+    if (mwSettled.status === 'rejected') {
+      throw mwSettled.reason;
+    }
+    const mwRes = mwSettled.value;
     if (!mwRes.ok || !mwRes.text.trim().startsWith('{')) {
       throw new Error(`HTTP ${mwRes.status}`);
     }
 
     const mwJson = JSON.parse(mwRes.text) as { marketwatch?: Record<string, unknown>[] };
-    const sectorMap = new Map<string, string>();
-    if (stRes.ok && stRes.text.trim().startsWith('{')) {
-      const stJson = JSON.parse(stRes.text) as { staticData?: Array<{ type?: string; code?: unknown; name?: string }> };
+    let sectorMap = cachedSectorData?.map ?? new Map<string, string>();
+    if (needStaticRefresh && stSettled.status === 'fulfilled' && stSettled.value.ok && stSettled.value.text.trim().startsWith('{')) {
+      const stJson = JSON.parse(stSettled.value.text) as {
+        staticData?: Array<{ type?: string; code?: unknown; name?: string }>;
+      };
+      const nextSectorMap = new Map<string, string>();
       for (const row of stJson.staticData ?? []) {
         if (row.type === 'IndustrialGroup') {
           const code = String(row.code ?? '').trim().padStart(2, '0');
-          sectorMap.set(code, normalizeFaText(row.name).replace(/^حذف شده-\s*/, ''));
+          nextSectorMap.set(code, normalizeFaText(row.name).replace(/^حذف شده-\s*/, ''));
         }
+      }
+      if (nextSectorMap.size > 0) {
+        sectorMap = nextSectorMap;
+        cachedSectorData = { fetchedAt: Date.now(), map: nextSectorMap };
       }
     }
 
@@ -691,7 +760,6 @@ export async function syncMarketUniverseFromTsetmc(): Promise<{
       const bidQty = Number(topBook?.qmd || 0);
       const askQty = Number(topBook?.qmo || 0);
 
-      // Detect locked buy/sell queues BEFORE halt check so full-day locked queues (zero matched trades) aren't hidden as HALTED
       let queueStatus: MarketUniverseStock['queueStatus'] = 'NONE';
       if (bidPriceRial > 0 && askPriceRial === 0 && pmx > 0 && bidPriceRial >= pmx * 0.995) {
         queueStatus = 'BUY_QUEUE';
@@ -705,14 +773,17 @@ export async function syncMarketUniverseFromTsetmc(): Promise<{
 
       if (![300, 303, 309, 313].includes(yVal) || !x.lva || !x.insCode) continue;
 
+      const symbol = normalizeFaShared(x.lva);
+      // Exclude wholesale/block secondary boards (e.g., فملی۲، فملی۳، شکام4)
+      if (isSecondaryBoardSymbol(symbol)) continue;
+
       if (queueStatus === 'BUY_QUEUE') {
         equityBuyQueuesValueRial += Math.round(bidPriceRial * bidQty);
       } else if (queueStatus === 'SELL_QUEUE') {
         equitySellQueuesValueRial += Math.round(askPriceRial * askQty);
       }
 
-      const symbol = normalizeFaText(x.lva);
-      const nameFa = normalizeFaText(x.lvc);
+      const nameFa = normalizeFaShared(x.lvc);
       const csv = String(x.csv ?? '').trim().padStart(2, '0');
       const sectorNameFa = sectorMap.get(csv) || 'سایر صنایع';
       const market: MarketUniverseStock['market'] =
@@ -768,27 +839,32 @@ export async function syncMarketUniverseFromTsetmc(): Promise<{
       });
     }
 
-    if (stocks.length > 0) {
-      db.upsertMarketUniverse(stocks);
-      const byIns = new Map(stocks.map((s) => [s.insCode, s]));
-      const bySym = new Map(stocks.map((s) => [s.symbol, s]));
-      for (const comp of db.getCompanies()) {
-        const match = byIns.get(comp.tsetmcInsCode) ?? bySym.get(normalizeFaText(comp.symbol));
-        if (match && match.closePriceRial > 0) {
-          comp.currentPriceRial = match.closePriceRial;
-          comp.dailyChangePct = match.dailyChangePct;
-          if (match.sharesOutstanding > 0) comp.sharesOutstanding = match.sharesOutstanding;
-          comp.isHalted = match.queueStatus === 'HALTED';
-          db.saveCompany(comp);
-        }
-      }
-      db.logSync({
-        sourceName: 'TSETMC (فهرست کل بورس و فرابورس)',
-        status: 'SUCCESS',
-        message: `${stocks.length} نماد سهام بورس و فرابورس همراه با عمق و ارزش معاملات همگام‌سازی شد`,
-        recordsAffected: stocks.length,
-      });
+    if (stocks.length === 0) {
+      throw new Error('پاسخ TSETMC خالی است یا هیچ نمادی برنگرداند');
     }
+
+    db.upsertMarketUniverse(stocks);
+    const byIns = new Map(stocks.map((s) => [s.insCode, s]));
+    const bySym = new Map(stocks.map((s) => [s.symbol, s]));
+    const updatedCompanies: CompanyEntity[] = [];
+    for (const comp of db.getCompanies()) {
+      const match = byIns.get(comp.tsetmcInsCode) ?? bySym.get(normalizeFaShared(comp.symbol));
+      if (match && match.closePriceRial > 0) {
+        updatedCompanies.push(reconcileCompanyWithMarketTick(comp, match, now));
+      }
+    }
+    if (updatedCompanies.length > 0) {
+      db.saveCompaniesBulk(updatedCompanies);
+    }
+
+    recordSourceHealth('tsetmc_watch', true, null, stocks.length);
+    db.logSync({
+      sourceName: 'TSETMC (فهرست کل بورس و فرابورس)',
+      status: 'SUCCESS',
+      message: `${stocks.length} نماد سهام اصلی بورس و فرابورس همراه با عمق و EPS زنده همگام‌سازی شد`,
+      recordsAffected: stocks.length,
+    });
+
     return {
       status: 'SUCCESS',
       count: stocks.length,
@@ -798,13 +874,133 @@ export async function syncMarketUniverseFromTsetmc(): Promise<{
       sellQueuesValueRial: equitySellQueuesValueRial,
     };
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Timeout';
+    recordSourceHealth('tsetmc_watch', false, `خطا در اتصال به تابلوی TSETMC: ${errMsg}`, 0);
     db.logSync({
       sourceName: 'TSETMC (فهرست کل بورس)',
-      status: 'FALLBACK_OFFLINE',
-      message: `عدم دسترسی به تابلو TSETMC (${err instanceof Error ? err.message : 'Timeout'}) — داده‌های آفلاین بازار فعال هستند`,
+      status: 'ERROR',
+      message: `عدم دسترسی به تابلو TSETMC (${errMsg})`,
       recordsAffected: 0,
     });
-    return { status: 'FALLBACK_OFFLINE', count: 0 };
+    return { status: 'ERROR', count: 0, error: errMsg };
+  }
+}
+
+export async function syncTsetmcHistoricalIndices(): Promise<number> {
+  try {
+    const [tedRes, ewRes] = await Promise.allSettled([
+      fetchWithRetry('https://cdn.tsetmc.com/api/Index/GetIndexB2History/32097828799138957', 0, TSETMC_HEADERS),
+      fetchWithRetry('https://cdn.tsetmc.com/api/Index/GetIndexB2History/67130298613737946', 0, TSETMC_HEADERS),
+    ]);
+
+    const parseIndex = (res: PromiseSettledResult<{ ok: boolean; text: string }>) => {
+      if (res.status !== 'fulfilled' || !res.value.ok || !res.value.text.trim().startsWith('{')) {
+        return [] as Array<{ date: string; value: number }>;
+      }
+      const json = JSON.parse(res.value.text) as {
+        indexB2History?: Array<{ dEven?: number; xNivInuClMresIbs?: number }>;
+      };
+      const out: Array<{ date: string; value: number }> = [];
+      for (const row of json.indexB2History ?? []) {
+        const s = String(row.dEven ?? '');
+        const val = Number(row.xNivInuClMresIbs ?? 0);
+        if (s.length === 8 && Number.isFinite(val) && val > 0) {
+          out.push({
+            date: `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`,
+            value: Math.round(val),
+          });
+        }
+      }
+      return out.sort((a, b) => a.date.localeCompare(b.date));
+    };
+
+    const tedPts = parseIndex(tedRes);
+    const ewPts = parseIndex(ewRes);
+    const seriesList = db.getAssetSeries();
+
+    if (tedPts.length > 0) {
+      const tedSeries = seriesList.find((s) => s.id === 'tedpix');
+      if (tedSeries) {
+        db.upsertAssetSeries(mergeSeriesPoints(tedSeries, tedPts));
+      }
+    }
+    if (ewPts.length > 0) {
+      const ewSeries = seriesList.find((s) => s.id === 'equal_weighted');
+      if (ewSeries) {
+        db.upsertAssetSeries(mergeSeriesPoints(ewSeries, ewPts));
+      }
+    }
+
+    if (tedPts.length >= 10) {
+      const recentTed = tedPts.slice(-365);
+      const ewMap = new Map(ewPts.map((p) => [p.date, p.value]));
+      const usdMap = new Map(
+        (seriesList.find((s) => s.id === 'free_usd')?.points ?? []).map((p) => [p.date, p.value])
+      );
+      const historyRows = db.getMarketHistory() as Array<{
+        date: string;
+        bourseCapRial: number;
+        farabourseCapRial: number;
+        freeUsdRial: number;
+        centerUsdRial: number;
+        marketPE: number;
+        exLossPE: number;
+        tedpix: number;
+        equalWeighted: number;
+        dailyValueRial: number;
+        retailNetFlowRial: number;
+      }>;
+      const latestSnap = db.getLiveMarketSnapshot();
+      const latestHist = historyRows[historyRows.length - 1];
+      const latestTed = latestSnap?.tedpix || latestHist?.tedpix || recentTed[recentTed.length - 1].value;
+      const latestBourseCap = latestSnap?.bourseCapRial || latestHist?.bourseCapRial || 248_500_000_000_000_000;
+      const latestFaraCap = latestSnap?.farabourseCapRial || latestHist?.farabourseCapRial || 64_200_000_000_000_000;
+      const latestPE = latestSnap?.capWeightedPE || latestHist?.marketPE || 6.15;
+      const latestExPE = latestSnap?.exLossCapWeightedPE || latestHist?.exLossPE || 5.55;
+      const rates = db.getExchangeRates();
+      const fallbackFreeUsd = rates.find((r) => r.rateType === 'FREE_MARKET_USD')?.rateValueRial || 2_925_000;
+      const fallbackCenterUsd = rates.find((r) => r.rateType === 'CENTER_REMITTANCE_USD')?.rateValueRial || 1_995_239;
+
+      const sortedUsdDates = Array.from(usdMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+      const resolveUsd = (dt: string) => {
+        if (usdMap.has(dt)) return usdMap.get(dt)!;
+        for (let i = sortedUsdDates.length - 1; i >= 0; i--) {
+          if (sortedUsdDates[i][0] <= dt) return sortedUsdDates[i][1];
+        }
+        return fallbackFreeUsd;
+      };
+
+      const stmt = db.db.prepare('INSERT OR REPLACE INTO market_overview_history (date, payload) VALUES (?, ?)');
+      db.db.exec('BEGIN IMMEDIATE;');
+      try {
+        for (const pt of recentTed) {
+          const ratio = latestTed > 0 ? pt.value / latestTed : 1;
+          const freeUsdRial = resolveUsd(pt.date);
+          const payload = {
+            date: pt.date,
+            bourseCapRial: Math.round(latestBourseCap * ratio),
+            farabourseCapRial: Math.round(latestFaraCap * ratio),
+            freeUsdRial,
+            centerUsdRial: Math.round(fallbackCenterUsd * Math.min(1.05, Math.max(0.4, freeUsdRial / fallbackFreeUsd))),
+            marketPE: Number((latestPE * (0.85 + 0.15 * ratio)).toFixed(2)),
+            exLossPE: Number((latestExPE * (0.85 + 0.15 * ratio)).toFixed(2)),
+            tedpix: pt.value,
+            equalWeighted: ewMap.get(pt.date) ?? Math.round((latestHist?.equalWeighted || 2_932_998) * ratio),
+            dailyValueRial: latestHist?.dailyValueRial ?? 220_000_000_000_000,
+            retailNetFlowRial: latestHist?.retailNetFlowRial ?? 0,
+          };
+          stmt.run(pt.date, JSON.stringify(payload));
+        }
+        db.db.exec('COMMIT;');
+      } catch (err) {
+        db.db.exec('ROLLBACK;');
+        throw err;
+      }
+      return recentTed.length;
+    }
+    return 0;
+  } catch {
+    return 0;
   }
 }
 
@@ -813,18 +1009,32 @@ export async function syncTsetmcLiveOverviewAndClientType(queueMetrics?: {
   sellQueuesValueRial?: number;
 }): Promise<LiveMarketSnapshot | null> {
   try {
-    const ov1Res = await fetchWithRetry('https://cdn.tsetmc.com/api/MarketData/GetMarketOverview/1', 1, TSETMC_HEADERS);
-    await delay(160);
-    const ov2Res = await fetchWithRetry('https://cdn.tsetmc.com/api/MarketData/GetMarketOverview/2', 1, TSETMC_HEADERS);
-    await delay(160);
-    const ctRes = await fetchWithRetry('https://cdn.tsetmc.com/api/ClientType/GetClientTypeAll', 1, TSETMC_HEADERS);
+    const [ov1Settled, ov2Settled, ctSettled] = await Promise.allSettled([
+      fetchWithRetry('https://cdn.tsetmc.com/api/MarketData/GetMarketOverview/1', 1, TSETMC_HEADERS),
+      fetchWithRetry('https://cdn.tsetmc.com/api/MarketData/GetMarketOverview/2', 1, TSETMC_HEADERS),
+      fetchWithRetry('https://cdn.tsetmc.com/api/ClientType/GetClientTypeAll', 1, TSETMC_HEADERS),
+    ]);
 
-    const ov1 = ov1Res.ok && ov1Res.text.trim().startsWith('{')
-      ? (JSON.parse(ov1Res.text) as { marketOverview?: Record<string, number> }).marketOverview
-      : undefined;
-    const ov2 = ov2Res.ok && ov2Res.text.trim().startsWith('{')
-      ? (JSON.parse(ov2Res.text) as { marketOverview?: Record<string, number> }).marketOverview
-      : undefined;
+    const ov1Res = ov1Settled.status === 'fulfilled' ? ov1Settled.value : null;
+    const ov2Res = ov2Settled.status === 'fulfilled' ? ov2Settled.value : null;
+    const ctRes = ctSettled.status === 'fulfilled' ? ctSettled.value : null;
+
+    const ov1 =
+      ov1Res && ov1Res.ok && ov1Res.text.trim().startsWith('{')
+        ? (JSON.parse(ov1Res.text) as { marketOverview?: Record<string, number> }).marketOverview
+        : undefined;
+    const ov2 =
+      ov2Res && ov2Res.ok && ov2Res.text.trim().startsWith('{')
+        ? (JSON.parse(ov2Res.text) as { marketOverview?: Record<string, number> }).marketOverview
+        : undefined;
+
+    if (!ov1 && !ov2) {
+      const reason =
+        ov1Settled.status === 'rejected'
+          ? ov1Settled.reason?.message
+          : `HTTP ${ov1Res?.status ?? 0} از نمای کلی TSETMC`;
+      throw new Error(reason || 'پاسخ معتبری از GetMarketOverview دریافت نشد');
+    }
 
     const universe = db.getMarketUniverse();
     const uniMap = new Map(universe.map((s) => [s.insCode, s]));
@@ -834,7 +1044,7 @@ export async function syncTsetmcLiveOverviewAndClientType(queueMetrics?: {
     let retailBuyCount = 0;
     let retailSellCount = 0;
 
-    if (ctRes.ok && ctRes.text.trim().startsWith('{')) {
+    if (ctRes && ctRes.ok && ctRes.text.trim().startsWith('{')) {
       const ctJson = JSON.parse(ctRes.text) as {
         clientTypeAllDto?: Array<{
           insCode?: number | string;
@@ -847,7 +1057,7 @@ export async function syncTsetmcLiveOverviewAndClientType(queueMetrics?: {
       for (const row of ctJson.clientTypeAllDto ?? []) {
         const ins = String(row.insCode ?? '');
         const eq = uniMap.get(ins);
-        if (!eq) continue; // Compute equity universe (300/303/309/313) excluding debt/ETF
+        if (!eq) continue;
         const price = eq.lastPriceRial || eq.closePriceRial;
         if (price <= 0) continue;
         retailBuyValueRial += Math.round((row.buy_I_Volume || 0) * price);
@@ -857,7 +1067,6 @@ export async function syncTsetmcLiveOverviewAndClientType(queueMetrics?: {
       }
     }
 
-    // Fallback to previous snapshot values if ClientType temporarily failed
     const prevLive = db.getLiveMarketSnapshot();
     const netRetailFlow =
       retailBuyValueRial > 0 || retailSellValueRial > 0
@@ -875,7 +1084,6 @@ export async function syncTsetmcLiveOverviewAndClientType(queueMetrics?: {
         ? Number((retailBuyPerCapitaRial / retailSellPerCapitaRial).toFixed(2))
         : null;
 
-    // Live Cap-Weighted P/E and Ex-Loss Cap-Weighted P/E directly from MarketWatch universe (Sum(Cap) / Sum(EPS*Shares))
     let totalCapForPE = 0;
     let totalNiForPE = 0;
     let profCapForPE = 0;
@@ -951,7 +1159,6 @@ export async function syncTsetmcLiveOverviewAndClientType(queueMetrics?: {
 
     db.saveLiveMarketSnapshot(snapshot);
 
-    // Keep latest asset index series synced with live TSETMC overview
     const today = new Date().toISOString().slice(0, 10);
     const seriesList = db.getAssetSeries();
     const tedSeries = seriesList.find((s) => s.id === 'tedpix');
@@ -963,6 +1170,7 @@ export async function syncTsetmcLiveOverviewAndClientType(queueMetrics?: {
       db.upsertAssetSeries(mergeSeriesPoints(ewSeries, [{ date: today, value: Math.round(equalWeightedIndex) }]));
     }
 
+    recordSourceHealth('tsetmc_overview', true, null, universe.length);
     db.logSync({
       sourceName: 'TSETMC (نمای کلی و حقیقی/حقوقی)',
       status: 'SUCCESS',
@@ -972,10 +1180,12 @@ export async function syncTsetmcLiveOverviewAndClientType(queueMetrics?: {
 
     return snapshot;
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Timeout';
+    recordSourceHealth('tsetmc_overview', false, `خطا در نمای کلی TSETMC: ${errMsg}`, 0);
     db.logSync({
       sourceName: 'TSETMC (نمای کلی و حقیقی/حقوقی)',
-      status: 'FALLBACK_OFFLINE',
-      message: `خطا در دریافت نمای کلی یا حقیقی/حقوقی (${err instanceof Error ? err.message : 'Timeout'})`,
+      status: 'ERROR',
+      message: `خطا در دریافت نمای کلی یا حقیقی/حقوقی (${errMsg})`,
       recordsAffected: 0,
     });
     return null;
@@ -1111,12 +1321,15 @@ export async function syncGoldMacroAdapters(): Promise<GoldMacroSnapshot> {
 
   db.saveGoldMacroSnapshot(next);
   if (goldQ || dfii10) {
+    recordSourceHealth('gold_macro', true, null, 6);
     db.logSync({
       sourceName: 'کامودیتی‌ها و اقتصاد کلان (Yahoo + FRED + مرکز آمار ایران)',
       status: 'SUCCESS',
       message: `اونس طلا، نقره، مس، شاخص دلار (DXY)، نرخ واقعی آمریکا و تورم مرکز آمار ایران به‌روز شدند`,
       recordsAffected: 6,
     });
+  } else {
+    recordSourceHealth('gold_macro', false, 'عدم دسترسی به Yahoo Finance و FRED', 0);
   }
   return next;
 }
@@ -1326,6 +1539,9 @@ export function buildCompanyEntityFromUniverseStock(
     currentPriceRial: price,
     dailyChangePct: st.dailyChangePct,
     sharesOutstanding: shares,
+    liveTtmEpsRial: st.eps,
+    liveTsetmcPE: st.pe,
+    epsUpdatedAt: st.updatedAt,
     freeFloatPct,
     fxTypePreference: 'CENTER_REMITTANCE_USD',
     isHalted: st.queueStatus === 'HALTED',
@@ -1495,6 +1711,81 @@ export function provisionCompaniesFromUniverseBulk(insCodes: string[]): {
   return { targetIds, newlyProvisioned };
 }
 
+export async function syncCodalAdapter(): Promise<{ status: string; count: number }> {
+  const codalUrl = `${process.env.CODAL_SEARCH_URL || 'https://search.codal.ir/api/search/v2/q'}?PageNumber=1`;
+  try {
+    const r = await fetchWithRetry(codalUrl, 0, {
+      Referer: 'https://codal.ir/',
+      Origin: 'https://codal.ir',
+    });
+    db.storeRawPayload('Codal', codalUrl, r.text);
+    if (!r.ok || !r.text.trim().startsWith('{')) {
+      const errMsg = `پاسخ نامعتبر از کدال (HTTP ${r.status})`;
+      recordSourceHealth('codal', false, errMsg, 0);
+      db.logSync({
+        sourceName: 'Codal (کدال)',
+        status: 'ERROR',
+        message: errMsg,
+        recordsAffected: 0,
+      });
+      return { status: 'ERROR', count: 0 };
+    }
+
+    const json = JSON.parse(r.text) as {
+      Letters?: Array<{
+        TracingNo?: number | string;
+        Title?: string;
+        Symbol?: string;
+        CompanyName?: string;
+        PublishDateTime?: string;
+        Url?: string;
+        LetterCode?: string;
+      }>;
+    };
+    const nowIso = new Date().toISOString();
+    const items: CodalAnnouncementItem[] = (json.Letters ?? [])
+      .filter((l) => l.TracingNo && l.Title)
+      .slice(0, 40)
+      .map((l) => ({
+        tracingNo: String(l.TracingNo),
+        symbol: normalizeFaShared(l.Symbol || ''),
+        companyName: normalizeFaShared(l.CompanyName || ''),
+        title: normalizeFaShared(l.Title || ''),
+        publishDateTime: String(l.PublishDateTime || ''),
+        url: l.Url
+          ? l.Url.startsWith('http')
+            ? l.Url
+            : `https://codal.ir/${l.Url.replace(/^\//, '')}`
+          : `https://codal.ir/Reports/Decision.aspx?LetterSerial=${l.TracingNo}`,
+        letterCode: l.LetterCode ? String(l.LetterCode) : undefined,
+        fetchedAt: nowIso,
+      }));
+
+    if (items.length > 0) {
+      db.saveCodalAnnouncements(items);
+    }
+
+    recordSourceHealth('codal', true, null, items.length);
+    db.logSync({
+      sourceName: 'Codal (کدال)',
+      status: 'SUCCESS',
+      message: `${items.length} اطلاعیه جدید از سامانه کدال دریافت و به‌روز شد`,
+      recordsAffected: items.length,
+    });
+    return { status: 'SUCCESS', count: items.length };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Timeout';
+    recordSourceHealth('codal', false, `خطا در اتصال به کدال: ${errMsg}`, 0);
+    db.logSync({
+      sourceName: 'Codal (کدال)',
+      status: 'ERROR',
+      message: `عدم دسترسی به کدال (${errMsg})`,
+      recordsAffected: 0,
+    });
+    return { status: 'ERROR', count: 0 };
+  }
+}
+
 export async function syncMarketDataAdapters(): Promise<{
   tsetmcStatus: string;
   codalStatus: string;
@@ -1503,45 +1794,23 @@ export async function syncMarketDataAdapters(): Promise<{
   autoStatus: string;
   equityBoardStatus: string;
 }> {
-  const codalUrl = `${process.env.CODAL_SEARCH_URL || 'https://search.codal.ir/api/search/v2/q'}?PageNumber=1`;
-  let codalStatus = 'FALLBACK_OFFLINE';
-
   const uniResult = await syncMarketUniverseFromTsetmc();
   const [liveOverview, codalResult, benchmarkStatus] = await Promise.all([
     syncTsetmcLiveOverviewAndClientType({
       buyQueuesValueRial: uniResult.buyQueuesValueRial,
       sellQueuesValueRial: uniResult.sellQueuesValueRial,
     }),
-    fetchWithRetry(codalUrl, 0)
-      .then((r) => {
-        db.storeRawPayload('Codal', codalUrl, r.text);
-        db.logSync({
-          sourceName: 'Codal',
-          status: r.ok ? 'SUCCESS' : 'FALLBACK_OFFLINE',
-          message: r.ok ? 'فهرست اطلاعیه‌های جدید کدال بررسی شد' : `پاسخ غیرمعتبر کدال (${r.status}) — حفظ داده‌های محلی`,
-          recordsAffected: 0,
-        });
-        return r.ok ? 'SUCCESS' : 'FALLBACK_OFFLINE';
-      })
-      .catch((err) => {
-        db.logSync({
-          sourceName: 'Codal',
-          status: 'FALLBACK_OFFLINE',
-          message: `عدم دسترسی به کدال (${err instanceof Error ? err.message : 'Timeout'}) — اطلاعیه‌های ذخیره‌شده فعال هستند`,
-          recordsAffected: 0,
-        });
-        return 'FALLBACK_OFFLINE';
-      }),
+    syncCodalAdapter(),
     syncAssetBenchmarks(),
     syncGoldMacroAdapters(),
+    syncTsetmcHistoricalIndices(),
   ]);
 
   void liveOverview;
-  codalStatus = codalResult;
 
   return {
     tsetmcStatus: uniResult.status,
-    codalStatus,
+    codalStatus: codalResult.status,
     universeCount: uniResult.count,
     ...benchmarkStatus,
   };

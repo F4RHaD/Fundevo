@@ -1,6 +1,7 @@
 import type {
   AnalyzedCompany,
   AssetTimeSeries,
+  DataSourceHealth,
   DividendCalendarEvent,
   ExchangeRateRecord,
   GoldMacroSnapshot,
@@ -10,6 +11,17 @@ import type {
   PortfolioHolding,
   UserSettings,
 } from '../domain/types';
+
+export interface CodalAnnouncementItem {
+  tracingNo?: number | string;
+  symbol: string;
+  companyName: string;
+  title: string;
+  publishDateTime: string;
+  url: string;
+  letterCode?: string;
+  fetchedAt?: string;
+}
 
 export type NavSection =
   | 'dashboard'
@@ -119,5 +131,7 @@ export interface BootstrapPayload {
   portfolio: PortfolioHolding[];
   screenerFilters: SavedScreenerFilter[];
   syncLogs: DataSyncLogEntry[];
+  sourceStatuses: DataSourceHealth[];
+  codalAnnouncements?: CodalAnnouncementItem[];
   goldMacro: GoldMacroSnapshot;
 }

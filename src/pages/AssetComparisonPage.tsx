@@ -11,6 +11,8 @@ import {
 } from 'recharts';
 import { Calculator, Download, RefreshCw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { DataFreshnessBadge } from '../components/DataFreshnessBadge';
+import { WidgetCard } from '../components/WidgetCard';
 import { computeAssetComparison } from '../domain/assets';
 import {
   displayAmountToRial,
@@ -311,14 +313,21 @@ export const AssetComparisonPage: React.FC = () => {
                 key={s.id}
                 className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800/80 dark:bg-slate-950/45"
               >
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: LINE_COLORS[s.id] || '#334155' }}
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: LINE_COLORS[s.id] || '#334155' }}
+                    />
+                    <span className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">
+                      {s.nameFa}
+                    </span>
+                  </div>
+                  <DataFreshnessBadge
+                    observedAt={latest?.date}
+                    label={s.nameFa}
+                    source={s.source}
                   />
-                  <span className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">
-                    {s.nameFa}
-                  </span>
                 </div>
                 <div className="mt-2 font-mono-num text-sm font-bold text-slate-900 dark:text-slate-50">
                   {latest
@@ -432,14 +441,12 @@ export const AssetComparisonPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Interactive Chart */}
-      <div className="glass-panel rounded-2xl border p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span className="font-bold text-slate-900 dark:text-slate-100">
-            نمودار مقایسه‌ای روند دارایی‌ها
-          </span>
-          <span>با حرکت نشانگر ماوس روی نمودار، قیمت دقیق آن تاریخ به همراه درصد بازدهی نمایش داده می‌شود</span>
-        </div>
+      {/* Interactive Chart wrapped in WidgetCard */}
+      <WidgetCard
+        widgetId="assets-comparison-chart"
+        title="مقایسه بازدهی دارایی‌های موازی"
+        subtitle="با حرکت نشانگر ماوس روی نمودار، قیمت دقیق آن تاریخ به همراه درصد بازدهی نمایش داده می‌شود"
+      >
         <div className="h-80 w-full" dir="ltr">
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={comparison.chartSeries}>
@@ -475,7 +482,7 @@ export const AssetComparisonPage: React.FC = () => {
             </LineChart>
           </ResponsiveContainer>
         </div>
-      </div>
+      </WidgetCard>
 
       {/* Results Table with Data Credibility Provenance */}
       <div className="glass-panel rounded-2xl border p-5">

@@ -135,11 +135,20 @@ export function computeValuation(params: {
 
   const latestNi = forecastRows.length > 0 ? forecastRows[0].netIncomeRial : inputs.forwardNetIncomeRial;
   const trailingNi = inputs.normalizedNetIncomeRial; // or trailing ordinary
-  // Note: trailingPE uses normalized vs trailing passed via inputs
   const trailingEps = inputs.sharesOutstanding > 0 ? trailingNi / inputs.sharesOutstanding : 0;
 
-  const trailingPE = trailingNi > 0 ? Number((marketCapRial / trailingNi).toFixed(2)) : null;
-  if (trailingNi <= 0) warnings.push('سود شرکت منفی یا صفر است؛ P/E معنادار نیست (N/M)');
+  const liveEpsTrailingPE =
+    inputs.liveTtmEpsRial && inputs.liveTtmEpsRial > 0 && inputs.currentPriceRial > 0
+      ? Number((inputs.currentPriceRial / inputs.liveTtmEpsRial).toFixed(2))
+      : null;
+  const liveTsetmcPEFallback =
+    inputs.liveTsetmcPE && inputs.liveTsetmcPE > 0 ? Number(inputs.liveTsetmcPE.toFixed(2)) : null;
+
+  const trailingPE =
+    liveEpsTrailingPE ??
+    liveTsetmcPEFallback ??
+    (trailingNi > 0 ? Number((marketCapRial / trailingNi).toFixed(2)) : null);
+  if (trailingNi <= 0 && trailingPE === null) warnings.push('سود شرکت منفی یا صفر است؛ P/E معنادار نیست (N/M)');
 
   const forwardPE =
     inputs.forwardNetIncomeRial > 0

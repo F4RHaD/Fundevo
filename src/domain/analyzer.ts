@@ -91,6 +91,8 @@ export function analyzeCompany(params: {
       navTotalRial,
       holdingDiscountPct: latest.holdingDiscountPct,
       sotpSegments: company.valuationParams.sotpSegments,
+      liveTtmEpsRial: company.liveTtmEpsRial,
+      liveTsetmcPE: company.liveTsetmcPE,
     },
   });
 

@@ -432,6 +432,9 @@ export interface ValuationInputs {
   navTotalRial?: number;
   holdingDiscountPct?: number;
   sotpSegments?: { name: string; method: string; fairValueRial: number; valueType?: 'EV' | 'EQUITY' }[];
+  // Optional live TSETMC TTM EPS & P/E override for trailing P/E post-capital-increase accuracy
+  liveTtmEpsRial?: number | null;
+  liveTsetmcPE?: number | null;
 }
 
 export interface ValuationResult {
@@ -479,6 +482,9 @@ export interface CompanyEntity {
   fxTypePreference: ExchangeRateType;
   isHalted: boolean;
   haltReason?: string;
+  liveTtmEpsRial?: number | null;
+  liveTsetmcPE?: number | null;
+  epsUpdatedAt?: string | null;
   provenance: DataProvenance;
   tradeHistory: DailyTradePoint[];
   statements: FinancialStatementPeriod[]; // Ordered oldest -> newest
@@ -619,6 +625,33 @@ export interface LiquidityUniverseFilterConfig {
   markets: ('BOURSE' | 'FARABOURSE' | 'BASE_FARABOURSE')[];
 }
 
+export type ProxyMode = 'OFF' | 'MANUAL' | 'SYSTEM';
+
+export interface ProxyConfig {
+  mode: ProxyMode;
+  url: string;
+}
+
+export type DashboardWidgetSpan = 1 | 2 | 3;
+
+export interface DashboardWidgetConfig {
+  id: string;
+  span: DashboardWidgetSpan;
+  order: number;
+  settings?: Record<string, unknown>;
+}
+
+export interface DataSourceHealth {
+  id: string;
+  labelFa: string;
+  critical: boolean;
+  status: 'IDLE' | 'OK' | 'ERROR';
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  errorMessage: string | null;
+  recordsCount?: number;
+}
+
 export interface UserSettings {
   currencyUnit: CurrencyUnit;
   theme: 'light' | 'dark';
@@ -627,6 +660,9 @@ export interface UserSettings {
   primaryFreeFxSource: string;
   backupFreeFxSource: string;
   staleDataWarningHours: number;
+  autoSyncIntervalMinutes?: number;
+  proxyConfig?: ProxyConfig;
+  dashboardWidgets?: DashboardWidgetConfig[];
   marketSchedule: MarketScheduleConfig;
   liquidityThresholds: LiquidityThresholds;
   quadrantThresholds: {

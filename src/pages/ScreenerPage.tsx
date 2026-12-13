@@ -25,14 +25,19 @@ import {
   Landmark,
   Layers,
   Pickaxe,
+  Search,
   Shield,
   SlidersHorizontal,
   Star,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { DataFreshnessBadge } from '../components/DataFreshnessBadge';
 import { HelpTip } from '../components/HelpTip';
+import { WidgetCard } from '../components/WidgetCard';
 import { formatMoney, formatNumber, formatPct, toPersianDigits, unitLabelFa } from '../domain/currency';
 import type { IndustryType, QuadrantCategory } from '../domain/types';
+import { normalizeFaText } from '../domain/widgets';
 import { exportRowsToExcel, moneyExportValue } from '../utils/exporters';
 
 const INDUSTRY_OPTIONS: {
@@ -58,6 +63,7 @@ type ScreenerSortField =
   | 'QUALITY'
   | 'ROIC_ROE'
   | 'PE'
+  | 'DIVIDEND_YIELD'
   | 'PRICE'
   | 'INTRINSIC'
   | 'MOS';
@@ -75,6 +81,7 @@ export const ScreenerPage: React.FC = () => {
   const { data, openCompanyDetail, toggleWatchlist, saveScreenerFilter, setAuditFormulaKey, setActiveSection } =
     useApp();
   const [scope, setScope] = useState<'WATCHLIST' | 'ALL_MODELS'>('WATCHLIST');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [industry, setIndustry] = useState<'ALL' | IndustryType>('ALL');
   const [quadrant, setQuadrant] = useState<'ALL' | QuadrantCategory>('ALL');
   // Stage 2 quality/MOS filters
@@ -131,7 +138,14 @@ export const ScreenerPage: React.FC = () => {
   };
 
   const filteredList = useMemo(() => {
+    const q = normalizeFaText(searchQuery).toLowerCase();
     const items = effectiveScopeList.filter((a) => {
+      if (q) {
+        const hay = `${normalizeFaText(a.company.symbol)} ${normalizeFaText(
+          a.company.nameFa
+        )} ${normalizeFaText(a.company.industryLabelFa)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       if (industry !== 'ALL' && a.company.industry !== industry) return false;
       if (quadrant !== 'ALL' && a.quadrant !== quadrant) return false;
       if (a.quality.qualityScore < minQuality) return false;
@@ -163,7 +177,9 @@ export const ScreenerPage: React.FC = () => {
         case 'ROIC_ROE':
           return mul * ((a.ratios.roicPct ?? a.ratios.roePct ?? -999) - (b.ratios.roicPct ?? b.ratios.roePct ?? -999));
         case 'PE':
-          return mul * ((a.valuation.normalizedPE ?? 9999) - (b.valuation.normalizedPE ?? 9999));
+          return mul * ((a.valuation.trailingPE ?? a.valuation.normalizedPE ?? 9999) - (b.valuation.trailingPE ?? b.valuation.normalizedPE ?? 9999));
+        case 'DIVIDEND_YIELD':
+          return mul * ((a.valuation.dividendYieldPct ?? -999) - (b.valuation.dividendYieldPct ?? -999));
         case 'PRICE':
           return mul * (a.company.currentPriceRial - b.company.currentPriceRial);
         case 'INTRINSIC':
@@ -176,6 +192,7 @@ export const ScreenerPage: React.FC = () => {
     return items;
   }, [
     effectiveScopeList,
+    searchQuery,
     industry,
     quadrant,
     minQuality,
@@ -241,6 +258,8 @@ export const ScreenerPage: React.FC = () => {
       در_واچ‌لیست: watchlist.includes(a.company.id) ? 'بله' : 'خیر',
       امتیاز_نقدشوندگی: a.liquidity.score,
       امتیاز_کیفیت: a.quality.qualityScore,
+      PE_تحلیلی: a.valuation.trailingPE ?? a.valuation.normalizedPE ?? 'ناموجود',
+      بازده_سود_نقدی_درصد: a.valuation.dividendYieldPct ?? 'ناموجود',
       قیمت_بازار: moneyExportValue(a.company.currentPriceRial, unit),
       ارزش_ذاتی: moneyExportValue(a.valuation.primaryIntrinsicPerShareRial, unit),
       واحد_پول: unitLabelFa(unit),
@@ -291,116 +310,144 @@ export const ScreenerPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 4-Quadrant Summary Strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <button
-          type="button"
-          onClick={() => setQuadrant(quadrant === 'HIGH_QUALITY_UNDERVALUED' ? 'ALL' : 'HIGH_QUALITY_UNDERVALUED')}
-          className={`rounded-2xl border p-4 text-right backdrop-blur-md transition-colors ${
-            quadrant === 'HIGH_QUALITY_UNDERVALUED'
-              ? 'border-emerald-600 bg-emerald-50/90 dark:bg-emerald-950/60'
-              : 'border-emerald-200/80 bg-emerald-50/60 hover:bg-emerald-100/70 dark:border-emerald-900/60 dark:bg-emerald-950/25 dark:hover:bg-emerald-950/45'
-          }`}
-        >
-          <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">باکیفیت و ارزان</div>
-          <div className="mt-1 font-mono-num text-2xl font-bold text-emerald-900 dark:text-emerald-200">
-            {toPersianDigits(quadrantCounts.HIGH_QUALITY_UNDERVALUED)}
-          </div>
-          <div className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">کاندیدای سرمایه‌گذاری</div>
-        </button>
+      {/* 4-Quadrant Summary Strip wrapped in WidgetCard */}
+      <WidgetCard
+        widgetId="screener-quadrants"
+        title="خلاصه ماتریس چهارگانه غربالگری"
+        subtitle="فیلتر سریع شرکت‌ها بر اساس کیفیت کسب‌وکار و تخفیف ارزش ذاتی"
+      >
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          <button
+            type="button"
+            onClick={() => setQuadrant(quadrant === 'HIGH_QUALITY_UNDERVALUED' ? 'ALL' : 'HIGH_QUALITY_UNDERVALUED')}
+            className={`rounded-2xl border p-4 text-right backdrop-blur-md transition-colors ${
+              quadrant === 'HIGH_QUALITY_UNDERVALUED'
+                ? 'border-emerald-600 bg-emerald-50/90 dark:bg-emerald-950/60'
+                : 'border-emerald-200/80 bg-emerald-50/60 hover:bg-emerald-100/70 dark:border-emerald-900/60 dark:bg-emerald-950/25 dark:hover:bg-emerald-950/45'
+            }`}
+          >
+            <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">باکیفیت و ارزان</div>
+            <div className="mt-1 font-mono-num text-2xl font-bold text-emerald-900 dark:text-emerald-200">
+              {toPersianDigits(quadrantCounts.HIGH_QUALITY_UNDERVALUED)}
+            </div>
+            <div className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">کاندیدای سرمایه‌گذاری</div>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setQuadrant(quadrant === 'HIGH_QUALITY_OVERVALUED' ? 'ALL' : 'HIGH_QUALITY_OVERVALUED')}
-          className={`rounded-2xl border p-4 text-right backdrop-blur-md transition-colors ${
-            quadrant === 'HIGH_QUALITY_OVERVALUED'
-              ? 'border-sky-600 bg-sky-50/90 dark:bg-sky-950/60'
-              : 'border-sky-200/80 bg-sky-50/60 hover:bg-sky-100/70 dark:border-sky-900/60 dark:bg-sky-950/25 dark:hover:bg-sky-950/45'
-          }`}
-        >
-          <div className="text-xs font-semibold text-sky-800 dark:text-sky-300">باکیفیت و گران</div>
-          <div className="mt-1 font-mono-num text-2xl font-bold text-sky-900 dark:text-sky-200">
-            {toPersianDigits(quadrantCounts.HIGH_QUALITY_OVERVALUED)}
-          </div>
-          <div className="mt-1 text-[11px] text-sky-700 dark:text-sky-400">نگهداری در Watchlist</div>
-        </button>
+          <button
+            type="button"
+            onClick={() => setQuadrant(quadrant === 'HIGH_QUALITY_OVERVALUED' ? 'ALL' : 'HIGH_QUALITY_OVERVALUED')}
+            className={`rounded-2xl border p-4 text-right backdrop-blur-md transition-colors ${
+              quadrant === 'HIGH_QUALITY_OVERVALUED'
+                ? 'border-sky-600 bg-sky-50/90 dark:bg-sky-950/60'
+                : 'border-sky-200/80 bg-sky-50/60 hover:bg-sky-100/70 dark:border-sky-900/60 dark:bg-sky-950/25 dark:hover:bg-sky-950/45'
+            }`}
+          >
+            <div className="text-xs font-semibold text-sky-800 dark:text-sky-300">باکیفیت و گران</div>
+            <div className="mt-1 font-mono-num text-2xl font-bold text-sky-900 dark:text-sky-200">
+              {toPersianDigits(quadrantCounts.HIGH_QUALITY_OVERVALUED)}
+            </div>
+            <div className="mt-1 text-[11px] text-sky-700 dark:text-sky-400">نگهداری در Watchlist</div>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setQuadrant(quadrant === 'LOW_QUALITY_UNDERVALUED' ? 'ALL' : 'LOW_QUALITY_UNDERVALUED')}
-          className={`rounded-2xl border p-4 text-right backdrop-blur-md transition-colors ${
-            quadrant === 'LOW_QUALITY_UNDERVALUED'
-              ? 'border-amber-600 bg-amber-50/90 dark:bg-amber-950/60'
-              : 'border-amber-200/80 bg-amber-50/60 hover:bg-amber-100/70 dark:border-amber-900/60 dark:bg-amber-950/25 dark:hover:bg-amber-950/45'
-          }`}
-        >
-          <div className="text-xs font-semibold text-amber-800 dark:text-amber-300">ضعیف و ارزان</div>
-          <div className="mt-1 font-mono-num text-2xl font-bold text-amber-900 dark:text-amber-200">
-            {toPersianDigits(quadrantCounts.LOW_QUALITY_UNDERVALUED)}
-          </div>
-          <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">هشدار تله ارزش</div>
-        </button>
+          <button
+            type="button"
+            onClick={() => setQuadrant(quadrant === 'LOW_QUALITY_UNDERVALUED' ? 'ALL' : 'LOW_QUALITY_UNDERVALUED')}
+            className={`rounded-2xl border p-4 text-right backdrop-blur-md transition-colors ${
+              quadrant === 'LOW_QUALITY_UNDERVALUED'
+                ? 'border-amber-600 bg-amber-50/90 dark:bg-amber-950/60'
+                : 'border-amber-200/80 bg-amber-50/60 hover:bg-amber-100/70 dark:border-amber-900/60 dark:bg-amber-950/25 dark:hover:bg-amber-950/45'
+            }`}
+          >
+            <div className="text-xs font-semibold text-amber-800 dark:text-amber-300">ضعیف و ارزان</div>
+            <div className="mt-1 font-mono-num text-2xl font-bold text-amber-900 dark:text-amber-200">
+              {toPersianDigits(quadrantCounts.LOW_QUALITY_UNDERVALUED)}
+            </div>
+            <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">هشدار تله ارزش</div>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setQuadrant(quadrant === 'LOW_QUALITY_OVERVALUED' ? 'ALL' : 'LOW_QUALITY_OVERVALUED')}
-          className={`rounded-2xl border p-4 text-right backdrop-blur-md transition-colors ${
-            quadrant === 'LOW_QUALITY_OVERVALUED'
-              ? 'border-rose-600 bg-rose-50/90 dark:bg-rose-950/60'
-              : 'border-rose-200/80 bg-rose-50/60 hover:bg-rose-100/70 dark:border-rose-900/60 dark:bg-rose-950/25 dark:hover:bg-rose-950/45'
-          }`}
-        >
-          <div className="text-xs font-semibold text-rose-800 dark:text-rose-300">ضعیف و گران</div>
-          <div className="mt-1 font-mono-num text-2xl font-bold text-rose-900 dark:text-rose-200">
-            {toPersianDigits(quadrantCounts.LOW_QUALITY_OVERVALUED)}
-          </div>
-          <div className="mt-1 text-[11px] text-rose-700 dark:text-rose-400">کم‌اولویت‌ترین گروه</div>
-        </button>
+          <button
+            type="button"
+            onClick={() => setQuadrant(quadrant === 'LOW_QUALITY_OVERVALUED' ? 'ALL' : 'LOW_QUALITY_OVERVALUED')}
+            className={`rounded-2xl border p-4 text-right backdrop-blur-md transition-colors ${
+              quadrant === 'LOW_QUALITY_OVERVALUED'
+                ? 'border-rose-600 bg-rose-50/90 dark:bg-rose-950/60'
+                : 'border-rose-200/80 bg-rose-50/60 hover:bg-rose-100/70 dark:border-rose-900/60 dark:bg-rose-950/25 dark:hover:bg-rose-950/45'
+            }`}
+          >
+            <div className="text-xs font-semibold text-rose-800 dark:text-rose-300">ضعیف و گران</div>
+            <div className="mt-1 font-mono-num text-2xl font-bold text-rose-900 dark:text-rose-200">
+              {toPersianDigits(quadrantCounts.LOW_QUALITY_OVERVALUED)}
+            </div>
+            <div className="mt-1 text-[11px] text-rose-700 dark:text-rose-400">کم‌اولویت‌ترین گروه</div>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setQuadrant(quadrant === 'NEEDS_REVIEW' ? 'ALL' : 'NEEDS_REVIEW')}
-          className={`rounded-2xl border p-4 text-right backdrop-blur-md transition-colors ${
-            quadrant === 'NEEDS_REVIEW'
-              ? 'border-slate-600 bg-slate-100/90 dark:bg-slate-800'
-              : 'border-slate-200/80 bg-white/75 hover:bg-slate-100/70 dark:border-slate-800 dark:bg-slate-900/65 dark:hover:bg-slate-800/80'
-          }`}
-        >
-          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">نیازمند بررسی بیشتر</div>
-          <div className="mt-1 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {toPersianDigits(quadrantCounts.NEEDS_REVIEW)}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">ناحیه میانی / احتیاط</div>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => setQuadrant(quadrant === 'NEEDS_REVIEW' ? 'ALL' : 'NEEDS_REVIEW')}
+            className={`rounded-2xl border p-4 text-right backdrop-blur-md transition-colors ${
+              quadrant === 'NEEDS_REVIEW'
+                ? 'border-slate-600 bg-slate-100/90 dark:bg-slate-800'
+                : 'border-slate-200/80 bg-white/75 hover:bg-slate-100/70 dark:border-slate-800 dark:bg-slate-900/65 dark:hover:bg-slate-800/80 dark:hover:text-white'
+            }`}
+          >
+            <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">نیازمند بررسی بیشتر</div>
+            <div className="mt-1 font-mono-num text-2xl font-bold text-slate-900 dark:text-slate-100">
+              {toPersianDigits(quadrantCounts.NEEDS_REVIEW)}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">ناحیه میانی / احتیاط</div>
+          </button>
+        </div>
+      </WidgetCard>
 
       {/* Clickable Industry Icons + 2-Stage Filters */}
       <div className="glass-panel rounded-2xl border p-4 space-y-4">
-        <div>
-          <div className="mb-2 text-xs font-bold text-slate-700 dark:text-slate-300">
-            انتخاب صنعت با آیکن:
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
+            جستجو و انتخاب صنعت:
           </div>
-          <div className="flex flex-wrap gap-2">
-            {INDUSTRY_OPTIONS.map((opt) => {
-              const Icon = opt.icon;
-              const active = industry === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setIndustry(opt.value)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                    active
-                      ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
-                      : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
+          <div className="relative w-full sm:w-72">
+            <Search className="pointer-events-none absolute right-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+            <input
+              id="screener-search"
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="جستجوی نماد، نام شرکت یا صنعت..."
+              className="w-full rounded-xl border border-slate-200 bg-white/85 py-1.5 pr-8 pl-7 text-xs dark:border-slate-700 dark:bg-slate-800/85"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="پاک کردن جستجوی نماد"
+                className="absolute left-2 top-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {INDUSTRY_OPTIONS.map((opt) => {
+            const Icon = opt.icon;
+            const active = industry === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setIndustry(opt.value)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  active
+                    ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-600'
+                    : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Stage 1 Fundamental & Growth Filters */}
@@ -593,16 +640,12 @@ export const ScreenerPage: React.FC = () => {
         )}
       </div>
 
-      {/* Quality vs Margin of Safety Quadrant Chart */}
-      <div className="glass-panel rounded-2xl border p-5">
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            نمودار ماتریس کیفیت کسب‌وکار در برابر حاشیه امنیت (MOS٪)
-          </h3>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            محور افقی: حاشیه امنیت (٪) · محور عمودی: امتیاز کیفیت (۰ تا ۱۰۰)
-          </span>
-        </div>
+      {/* Quality vs Margin of Safety Quadrant Chart wrapped in WidgetCard */}
+      <WidgetCard
+        widgetId="screener-scatter"
+        title="نمودار ماتریس کیفیت کسب‌وکار در برابر حاشیه امنیت (MOS٪)"
+        subtitle="محور افقی: حاشیه امنیت (٪) · محور عمودی: امتیاز کیفیت (۰ تا ۱۰۰)"
+      >
         <div className="h-72 w-full" dir="ltr">
           <ResponsiveContainer width="100%" height="100%">
             <ScatterChart margin={{ top: 15, right: 20, bottom: 15, left: 10 }}>
@@ -660,10 +703,14 @@ export const ScreenerPage: React.FC = () => {
             </ScatterChart>
           </ResponsiveContainer>
         </div>
-      </div>
+      </WidgetCard>
 
-      {/* Watchlist vs All Modeled Companies Table */}
-      <div className="glass-panel rounded-2xl border p-5">
+      {/* Watchlist vs All Modeled Companies Table wrapped in WidgetCard */}
+      <WidgetCard
+        widgetId="screener-table"
+        title="جدول رتبه‌بندی بنیادی و بازده سود نقدی"
+        subtitle={`نمایش ${toPersianDigits(filteredList.length)} نماد`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
           <div className="flex items-center gap-1 rounded-xl bg-slate-100/80 p-1 dark:bg-slate-800/80">
             <button
@@ -691,7 +738,7 @@ export const ScreenerPage: React.FC = () => {
           </div>
 
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            نمایش {toPersianDigits(filteredList.length)} نماد · برای افزودن هر نماد از کل بورس به بخش «مدیریت داده و انتخاب سهام» زیر تنظیمات بروید
+            برای افزودن هر نماد از کل بورس به بخش «مدیریت داده و انتخاب سهام» زیر تنظیمات بروید
           </div>
         </div>
 
@@ -733,9 +780,18 @@ export const ScreenerPage: React.FC = () => {
                 </th>
                 <th className="py-2.5 font-medium">
                   <button type="button" onClick={() => toggleSort('PE')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
-                    <span>P/E نرمال</span>
+                    <span>P/E</span>
                     {renderSortIcon('PE')}
                   </button>
+                </th>
+                <th className="py-2.5 font-medium">
+                  <div className="inline-flex items-center gap-1">
+                    <button type="button" onClick={() => toggleSort('DIVIDEND_YIELD')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
+                      <span>بازده سود نقدی</span>
+                      {renderSortIcon('DIVIDEND_YIELD')}
+                    </button>
+                    <HelpTip title="بازده سود نقدی (Dividend Yield)" description="نسبت سود نقدی تقسیم‌شده هر سهم (DPS) به قیمت روز سهم (به درصد)." />
+                  </div>
                 </th>
                 <th className="py-2.5 font-medium">
                   <button type="button" onClick={() => toggleSort('PRICE')} className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200">
@@ -767,6 +823,7 @@ export const ScreenerPage: React.FC = () => {
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filteredList.map((item) => {
                 const inWatch = watchlist.includes(item.company.id);
+                const peDisplay = item.valuation.trailingPE ?? item.valuation.normalizedPE;
                 return (
                   <tr key={item.company.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                     <td className="py-3">
@@ -782,13 +839,20 @@ export const ScreenerPage: React.FC = () => {
                       </button>
                     </td>
                     <td className="py-3">
-                      <button
-                        type="button"
-                        onClick={() => openCompanyDetail(item.company.id)}
-                        className="font-bold text-teal-700 hover:underline dark:text-teal-400"
-                      >
-                        {item.company.symbol}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openCompanyDetail(item.company.id)}
+                          className="font-bold text-teal-700 hover:underline dark:text-teal-400"
+                        >
+                          {item.company.symbol}
+                        </button>
+                        <DataFreshnessBadge
+                          observedAt={item.company.epsUpdatedAt ?? item.company.provenance.observedAt}
+                          label={`داده ${item.company.symbol}`}
+                          source={item.company.provenance.source}
+                        />
+                      </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.company.nameFa}</div>
                     </td>
                     <td className="py-3 text-slate-600 dark:text-slate-300">{item.company.industryLabelFa}</td>
@@ -811,7 +875,12 @@ export const ScreenerPage: React.FC = () => {
                         ? formatPct(item.ratios.roicPct, 1)
                         : `ROE ${item.ratios.roePct !== null ? formatPct(item.ratios.roePct, 1) : 'ناموجود'}`}
                     </td>
-                    <td className="py-3 font-mono-num">{formatNumber(item.valuation.normalizedPE, 1)}</td>
+                    <td className="py-3 font-mono-num">{formatNumber(peDisplay, 1)}</td>
+                    <td className="py-3 font-mono-num font-semibold text-teal-700 dark:text-teal-400">
+                      {item.valuation.dividendYieldPct !== null
+                        ? formatPct(item.valuation.dividendYieldPct, 1)
+                        : '—'}
+                    </td>
                     <td className="py-3 font-mono-num">
                       {formatMoney(item.company.currentPriceRial, unit, { includeUnit: false })}
                     </td>
@@ -841,7 +910,7 @@ export const ScreenerPage: React.FC = () => {
             </tbody>
           </table>
         </div>
-      </div>
+      </WidgetCard>
     </div>
   );
 };

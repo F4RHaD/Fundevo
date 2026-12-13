@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, BellRing, Download, Plus, Star, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { DataFreshnessBadge } from '../components/DataFreshnessBadge';
 import { HelpTip } from '../components/HelpTip';
+import { SymbolSearchSelect } from '../components/SymbolSearchSelect';
+import { WidgetCard } from '../components/WidgetCard';
 import {
   displayAmountToRial,
   formatMoney,
@@ -46,6 +49,18 @@ export const PortfolioPage: React.FC = () => {
     const m = new Map(analyzedCompanies.map((a) => [a.company.id, a]));
     return m;
   }, [analyzedCompanies]);
+
+  const symbolOptions = useMemo(
+    () =>
+      analyzedCompanies.map((a) => ({
+        id: a.company.id,
+        symbol: a.company.symbol,
+        nameFa: a.company.nameFa,
+        industryLabelFa: a.company.industryLabelFa,
+        inWatchlist: watchlist.includes(a.company.id),
+      })),
+    [analyzedCompanies, watchlist]
+  );
 
   const watchlistItems = useMemo(() => {
     const items = analyzedCompanies.filter((a) => watchlist.includes(a.company.id));
@@ -224,56 +239,62 @@ export const PortfolioPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Summary KPIs */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="glass-panel rounded-2xl border p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">ارزش روز سهام پرتفوی</div>
-          <div className="mt-2 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
-            {formatMoney(totals.totalValue, unit, { compact: true })}
+      {/* Summary KPIs wrapped in WidgetCard */}
+      <WidgetCard
+        widgetId="portfolio-summary-kpis"
+        title="خلاصه پرتفوی شخصی و سود و زیان"
+        subtitle={`جمع ارزش ${toPersianDigits(enrichedPortfolio.length)} موقعیت فعال در سبد`}
+      >
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800/80 dark:bg-slate-950/45">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">ارزش روز سهام پرتفوی</div>
+            <div className="mt-2 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
+              {formatMoney(totals.totalValue, unit, { compact: true })}
+            </div>
+            <div className="mt-1 font-mono-num text-xs text-slate-500 dark:text-slate-400">
+              بهای تمام‌شده: {formatMoney(totals.totalCost, unit, { compact: true })}
+            </div>
           </div>
-          <div className="mt-1 font-mono-num text-xs text-slate-500 dark:text-slate-400">
-            بهای تمام‌شده: {formatMoney(totals.totalCost, unit, { compact: true })}
-          </div>
-        </div>
 
-        <div className="glass-panel rounded-2xl border p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">سود نقدی (DPS) دریافتی</div>
-          <div className="mt-2 font-mono-num text-xl font-bold text-teal-700 dark:text-teal-400">
-            {formatMoney(totals.totalDividends, unit, { compact: true })}
+          <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800/80 dark:bg-slate-950/45">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">سود نقدی (DPS) دریافتی</div>
+            <div className="mt-2 font-mono-num text-xl font-bold text-teal-700 dark:text-teal-400">
+              {formatMoney(totals.totalDividends, unit, { compact: true })}
+            </div>
+            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">لحاظ‌شده در بازده کل</div>
           </div>
-          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">لحاظ‌شده در بازده کل</div>
-        </div>
 
-        <div className="glass-panel rounded-2xl border p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">بازده کل (قیمتی + نقدی)</div>
-          <div
-            className={`mt-2 font-mono-num text-xl font-bold ${
-              totals.totalGain >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
-            }`}
-          >
-            {formatPct(totals.totalReturnPct, 1, true)}
+          <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800/80 dark:bg-slate-950/45">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">بازده کل (قیمتی + نقدی)</div>
+            <div
+              className={`mt-2 font-mono-num text-xl font-bold ${
+                totals.totalGain >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
+              }`}
+            >
+              {formatPct(totals.totalReturnPct, 1, true)}
+            </div>
+            <div className="mt-1 font-mono-num text-xs text-slate-500 dark:text-slate-400">
+              {formatMoney(totals.totalGain, unit, { compact: true })}
+            </div>
           </div>
-          <div className="mt-1 font-mono-num text-xs text-slate-500 dark:text-slate-400">
-            {formatMoney(totals.totalGain, unit, { compact: true })}
-          </div>
-        </div>
 
-        <div className="glass-panel rounded-2xl border p-5">
-          <div className="flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
-            <span>حاشیه امنیت وزنی پرتفوی</span>
-            <HelpTip
-              title="حاشیه امنیت وزنی پرتفوی"
-              description="میانگین وزنی حاشیه امنیت سهم‌های موجود در سبد شما بر اساس ارزش روز هر سهم."
-            />
-          </div>
-          <div className="mt-2 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
-            {formatPct(totals.weightedMos, 1, true)}
-          </div>
-          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            آستانه خرید مطلوب: {toPersianDigits(settings.quadrantThresholds.undervaluedMosMinPct)}٪+
+          <div className="rounded-xl border border-slate-200/70 bg-white/55 p-4 dark:border-slate-800/80 dark:bg-slate-950/45">
+            <div className="flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <span>حاشیه امنیت وزنی پرتفوی</span>
+              <HelpTip
+                title="حاشیه امنیت وزنی پرتفوی"
+                description="میانگین وزنی حاشیه امنیت سهم‌های موجود در سبد شما بر اساس ارزش روز هر سهم."
+              />
+            </div>
+            <div className="mt-2 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
+              {formatPct(totals.weightedMos, 1, true)}
+            </div>
+            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              آستانه خرید مطلوب: {toPersianDigits(settings.quadrantThresholds.undervaluedMosMinPct)}٪+
+            </div>
           </div>
         </div>
-      </div>
+      </WidgetCard>
 
       {/* Watchlist with Buy-Zone Alerts */}
       <div className="glass-panel rounded-2xl border p-5">
@@ -352,13 +373,20 @@ export const PortfolioPage: React.FC = () => {
                   return (
                     <tr key={item.company.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                       <td className="py-3">
-                        <button
-                          type="button"
-                          onClick={() => openCompanyDetail(item.company.id)}
-                          className="font-bold text-teal-700 hover:underline dark:text-teal-400"
-                        >
-                          {item.company.symbol}
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openCompanyDetail(item.company.id)}
+                            className="font-bold text-teal-700 hover:underline dark:text-teal-400"
+                          >
+                            {item.company.symbol}
+                          </button>
+                          <DataFreshnessBadge
+                            observedAt={item.company.epsUpdatedAt ?? item.company.provenance.observedAt}
+                            label={`داده ${item.company.symbol}`}
+                            source={item.company.provenance.source}
+                          />
+                        </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.company.nameFa}</div>
                       </td>
                       <td className="py-3 font-mono-num">
@@ -423,21 +451,15 @@ export const PortfolioPage: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="port-company" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+            <label htmlFor="port-company" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               نماد شرکت
             </label>
-            <select
+            <SymbolSearchSelect
               id="port-company"
+              options={symbolOptions}
               value={companyId}
-              onChange={(e) => setCompanyId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-            >
-              {analyzedCompanies.map((a) => (
-                <option key={a.company.id} value={a.company.id}>
-                  {a.company.symbol} — {a.company.nameFa}
-                </option>
-              ))}
-            </select>
+              onChange={setCompanyId}
+            />
           </div>
 
           <div className="grid grid-cols-2 gap-3">

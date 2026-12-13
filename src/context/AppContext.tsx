@@ -2,11 +2,32 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import type { BootstrapPayload, NavSection, SavedScreenerFilter } from '../types/api';
 import type {
   CompanyEntity,
+  DashboardWidgetConfig,
+  DashboardWidgetSpan,
   DividendCalendarEvent,
   ExchangeRateRecord,
   PortfolioHolding,
+  ProxyConfig,
   UserSettings,
 } from '../domain/types';
+import {
+  DEFAULT_DASHBOARD_WIDGETS,
+  isWidgetPinned as checkWidgetPinned,
+  moveDashboardWidget as moveWidgetHelper,
+  reorderDashboardWidgets as reorderWidgetHelper,
+  toggleDashboardWidget as toggleWidgetHelper,
+  updateDashboardWidgetSettings as updateWidgetSettingsHelper,
+  updateDashboardWidgetSpan as updateWidgetSpanHelper,
+} from '../domain/widgets';
+
+export interface ProxyTestResult {
+  ok: boolean;
+  resolvedProxyUrl: string | null;
+  tsetmcOk: boolean;
+  codalOk: boolean;
+  latencyMs: number;
+  message: string;
+}
 
 interface AppContextValue {
   data: BootstrapPayload | null;
@@ -22,7 +43,15 @@ interface AppContextValue {
   toastMessage: string | null;
   showToast: (msg: string) => void;
   refreshData: () => Promise<void>;
-  updateSettings: (next: UserSettings) => Promise<void>;
+  updateSettings: (next: UserSettings, toastText?: string) => Promise<void>;
+  testProxyConnection: (cfg: ProxyConfig) => Promise<ProxyTestResult>;
+  isWidgetPinned: (widgetId: string) => boolean;
+  toggleDashboardWidget: (widgetId: string, initialSettings?: Record<string, unknown>) => Promise<void>;
+  moveDashboardWidget: (widgetId: string, direction: 'UP' | 'DOWN') => Promise<void>;
+  reorderDashboardWidgets: (sourceId: string, targetId: string) => Promise<void>;
+  updateDashboardWidgetSpan: (widgetId: string, span: DashboardWidgetSpan) => Promise<void>;
+  updateDashboardWidgetSettings: (widgetId: string, patch: Record<string, unknown>) => Promise<void>;
+  resetDashboardWidgets: () => Promise<void>;
   addManualFx: (payload: {
     rateType: ExchangeRateRecord['rateType'];
     rateValueRial: number;
@@ -106,6 +135,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     refreshData();
   }, [refreshData]);
 
+  // Configurable live auto-polling
+  const autoSyncIntervalMinutes = data?.settings.autoSyncIntervalMinutes ?? 5;
+  useEffect(() => {
+    if (!autoSyncIntervalMinutes || autoSyncIntervalMinutes <= 0) return;
+    const ms = Math.max(1, autoSyncIntervalMinutes) * 60_000;
+    const id = setInterval(() => {
+      refreshData();
+    }, ms);
+    return () => clearInterval(id);
+  }, [autoSyncIntervalMinutes, refreshData]);
+
   const openCompanyDetail = useCallback((id: string) => {
     setSelectedCompanyId(id);
     setActiveSection('company');
@@ -133,12 +173,103 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const updateSettings = useCallback(
-    async (next: UserSettings) => {
+    async (next: UserSettings, toastText = 'تنظیمات با موفقیت ذخیره شد') => {
       applyTheme(next.theme);
-      await postAndSync('/api/settings', 'POST', next, 'تنظیمات با موفقیت ذخیره شد');
+      setData((prev) => (prev ? { ...prev, settings: next } : prev));
+      await postAndSync('/api/settings', 'POST', next, toastText);
     },
     [applyTheme, postAndSync]
   );
+
+  const persistDashboardWidgets = useCallback(
+    async (nextWidgets: DashboardWidgetConfig[], toastText?: string) => {
+      if (!data) return;
+      const nextSettings: UserSettings = {
+        ...data.settings,
+        dashboardWidgets: nextWidgets,
+      };
+      setData((prev) => (prev ? { ...prev, settings: nextSettings } : prev));
+      await postAndSync('/api/settings', 'POST', nextSettings, toastText);
+    },
+    [data, postAndSync]
+  );
+
+  const isWidgetPinned = useCallback(
+    (widgetId: string) => checkWidgetPinned(data?.settings.dashboardWidgets, widgetId),
+    [data?.settings.dashboardWidgets]
+  );
+
+  const toggleDashboardWidget = useCallback(
+    async (widgetId: string, initialSettings?: Record<string, unknown>) => {
+      if (!data) return;
+      const { widgets, added } = toggleWidgetHelper(
+        data.settings.dashboardWidgets,
+        widgetId,
+        initialSettings
+      );
+      await persistDashboardWidgets(
+        widgets,
+        added ? 'ویجت به داشبورد اضافه شد' : 'ویجت از داشبورد حذف شد'
+      );
+    },
+    [data, persistDashboardWidgets]
+  );
+
+  const moveDashboardWidget = useCallback(
+    async (widgetId: string, direction: 'UP' | 'DOWN') => {
+      if (!data) return;
+      const next = moveWidgetHelper(data.settings.dashboardWidgets, widgetId, direction);
+      await persistDashboardWidgets(next);
+    },
+    [data, persistDashboardWidgets]
+  );
+
+  const reorderDashboardWidgets = useCallback(
+    async (sourceId: string, targetId: string) => {
+      if (!data) return;
+      const next = reorderWidgetHelper(data.settings.dashboardWidgets, sourceId, targetId);
+      await persistDashboardWidgets(next);
+    },
+    [data, persistDashboardWidgets]
+  );
+
+  const updateDashboardWidgetSpan = useCallback(
+    async (widgetId: string, span: DashboardWidgetSpan) => {
+      if (!data) return;
+      const next = updateWidgetSpanHelper(data.settings.dashboardWidgets, widgetId, span);
+      await persistDashboardWidgets(next);
+    },
+    [data, persistDashboardWidgets]
+  );
+
+  const updateDashboardWidgetSettings = useCallback(
+    async (widgetId: string, patch: Record<string, unknown>) => {
+      if (!data) return;
+      const next = updateWidgetSettingsHelper(data.settings.dashboardWidgets, widgetId, patch);
+      await persistDashboardWidgets(next);
+    },
+    [data, persistDashboardWidgets]
+  );
+
+  const resetDashboardWidgets = useCallback(async () => {
+    await persistDashboardWidgets(
+      DEFAULT_DASHBOARD_WIDGETS.map((w) => ({
+        ...w,
+        settings: w.settings ? { ...w.settings } : undefined,
+      })),
+      'چیدمان داشبورد به حالت پیش‌فرض بازگشت'
+    );
+  }, [persistDashboardWidgets]);
+
+  const testProxyConnection = useCallback(async (cfg: ProxyConfig): Promise<ProxyTestResult> => {
+    const res = await fetch('/api/proxy/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg),
+    });
+    const json = (await res.json()) as ProxyTestResult;
+    return json;
+  }, []);
 
   const addManualFx = useCallback(
     async (payload: {
@@ -161,8 +292,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [postAndSync, showToast]);
 
   const syncMarketAdapters = useCallback(async () => {
-    await postAndSync('/api/market/sync', 'POST');
-    const msg = 'همگام‌سازی داده‌های بورس، طلا، مسکن تهران و شاخص ۲۰۶ تیندکس انجام شد';
+    const json = await postAndSync('/api/market/sync', 'POST');
+    const statuses = (json.data?.sourceStatuses ?? []) as BootstrapPayload['sourceStatuses'];
+    const criticalErr = statuses.filter((s) => s.critical && s.status === 'ERROR');
+    const msg =
+      criticalErr.length > 0
+        ? `خطا در دریافت داده از ${criticalErr.map((s) => s.labelFa).join('، ')} — جزئیات در بنر خطا قابل مشاهده است`
+        : 'همگام‌سازی داده‌های بورس، کدال، طلا و شاخص‌ها انجام شد';
     showToast(msg);
     return msg;
   }, [postAndSync, showToast]);
@@ -367,6 +503,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showToast,
         refreshData,
         updateSettings,
+        testProxyConnection,
+        isWidgetPinned,
+        toggleDashboardWidget,
+        moveDashboardWidget,
+        reorderDashboardWidgets,
+        updateDashboardWidgetSpan,
+        updateDashboardWidgetSettings,
+        resetDashboardWidgets,
         addManualFx,
         syncFxAdapters,
         syncMarketAdapters,

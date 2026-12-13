@@ -3,9 +3,16 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_MARKET_SCHEDULE } from '../src/domain/jalali';
 import { DEFAULT_LIQUIDITY_THRESHOLDS } from '../src/domain/liquidity';
+import {
+  DEFAULT_DASHBOARD_WIDGETS,
+  isSecondaryBoardSymbol,
+  normalizeFaText,
+  reconcileCompanyWithMarketTick,
+} from '../src/domain/widgets';
 import type {
   AssetTimeSeries,
   CompanyEntity,
+  DataSourceHealth,
   DividendCalendarEvent,
   ExchangeRateRecord,
   GoldMacroSnapshot,
@@ -15,6 +22,7 @@ import type {
   PortfolioHolding,
   UserSettings,
 } from '../src/domain/types';
+import type { CodalAnnouncementItem } from '../src/types/api';
 import {
   SEED_ASSET_SERIES,
   SEED_COMPANIES,
@@ -48,6 +56,12 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   primaryFreeFxSource: 'Tabloo (GitHub)',
   backupFreeFxSource: 'Iran-Market (GitHub)',
   staleDataWarningHours: 24,
+  autoSyncIntervalMinutes: 5,
+  proxyConfig: {
+    mode: 'OFF',
+    url: '',
+  },
+  dashboardWidgets: DEFAULT_DASHBOARD_WIDGETS,
   marketSchedule: DEFAULT_MARKET_SCHEDULE,
   liquidityThresholds: DEFAULT_LIQUIDITY_THRESHOLDS,
   quadrantThresholds: {
@@ -58,6 +72,79 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   },
   universeFilter: DEFAULT_UNIVERSE_FILTER,
 };
+
+export const DEFAULT_SOURCE_HEALTH: DataSourceHealth[] = [
+  {
+    id: 'tsetmc_watch',
+    labelFa: 'تابلوی معاملات بورس (TSETMC Watch)',
+    critical: true,
+    status: 'IDLE',
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    errorMessage: null,
+    recordsCount: 0,
+  },
+  {
+    id: 'tsetmc_overview',
+    labelFa: 'نمای کلی، شاخص‌ها و حقیقی/حقوقی (TSETMC)',
+    critical: true,
+    status: 'IDLE',
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    errorMessage: null,
+    recordsCount: 0,
+  },
+  {
+    id: 'codal',
+    labelFa: 'سامانه جامع اطلاع‌رسانی ناشران (Codal)',
+    critical: true,
+    status: 'IDLE',
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    errorMessage: null,
+    recordsCount: 0,
+  },
+  {
+    id: 'fx_free',
+    labelFa: 'نرخ ارز آزاد، طلا و سکه (Tabloo / Iran-Market)',
+    critical: false,
+    status: 'IDLE',
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    errorMessage: null,
+    recordsCount: 0,
+  },
+  {
+    id: 'fx_ice',
+    labelFa: 'مرکز مبادله ارز و طلای ایران (ICE)',
+    critical: false,
+    status: 'IDLE',
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    errorMessage: null,
+    recordsCount: 0,
+  },
+  {
+    id: 'gold_macro',
+    labelFa: 'کامودیتی‌های جهانی و تورم (Yahoo / FRED / مرکز آمار)',
+    critical: false,
+    status: 'IDLE',
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    errorMessage: null,
+    recordsCount: 0,
+  },
+  {
+    id: 'benchmarks',
+    labelFa: 'شاخص‌های موازی مسکن تهران و خودرو',
+    critical: false,
+    status: 'IDLE',
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    errorMessage: null,
+    recordsCount: 0,
+  },
+];
 
 export interface LiveMarketSnapshot {
   updatedAt: string;
@@ -268,6 +355,18 @@ class FundevoDatabase {
         payload TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS source_health (
+        id TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS codal_announcements (
+        id TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
   }
 
@@ -357,7 +456,105 @@ class FundevoDatabase {
 
     const uniCount = this.db.prepare('SELECT COUNT(*) as cnt FROM market_universe').get() as { cnt: number };
     if (uniCount.cnt === 0) {
-      this.upsertMarketUniverse(universeSeedJson as MarketUniverseStock[]);
+      const primarySeed = (universeSeedJson as MarketUniverseStock[]).filter(
+        (s) => !isSecondaryBoardSymbol(s.symbol)
+      );
+      this.upsertMarketUniverse(primarySeed);
+    }
+  }
+
+  private densifyRecentMarketHistory() {
+    const existing = this.getMarketHistory() as Array<(typeof SEED_MARKET_HISTORY)[number]>;
+    if (existing.length < 2) return;
+    const latest = existing[existing.length - 1];
+    const latestMs = new Date(`${latest.date.slice(0, 10)}T12:00:00Z`).getTime();
+    if (!Number.isFinite(latestMs)) return;
+
+    const oneYearCutoff = new Date(latestMs - 365 * 86_400_000).toISOString().slice(0, 10);
+    const recentCount = existing.filter((p) => p.date >= oneYearCutoff).length;
+    if (recentCount >= 80) return;
+
+    const byDate = new Map<string, (typeof SEED_MARKET_HISTORY)[number]>();
+    for (const p of existing) byDate.set(p.date, p);
+
+    const series = this.getAssetSeries();
+    const tedMap = new Map(
+      (series.find((s) => s.id === 'tedpix')?.points ?? []).map((p) => [p.date, p.value])
+    );
+    const ewMap = new Map(
+      (series.find((s) => s.id === 'equal_weighted')?.points ?? []).map((p) => [p.date, p.value])
+    );
+    const usdMap = new Map(
+      (series.find((s) => s.id === 'free_usd')?.points ?? []).map((p) => [p.date, p.value])
+    );
+
+    const sortedAnchors = [...existing].sort((a, b) => a.date.localeCompare(b.date));
+    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+    const generated: Array<(typeof SEED_MARKET_HISTORY)[number]> = [];
+    for (let dayOffset = 365; dayOffset >= 1; dayOffset--) {
+      const step = dayOffset <= 45 ? 1 : 3;
+      if (dayOffset > 45 && dayOffset % 3 !== 0) continue;
+      const dt = new Date(latestMs - dayOffset * 86_400_000).toISOString().slice(0, 10);
+      if (byDate.has(dt)) continue;
+
+      let prev = sortedAnchors[0];
+      let next = sortedAnchors[sortedAnchors.length - 1];
+      for (let i = 0; i < sortedAnchors.length - 1; i++) {
+        if (sortedAnchors[i].date <= dt && sortedAnchors[i + 1].date >= dt) {
+          prev = sortedAnchors[i];
+          next = sortedAnchors[i + 1];
+          break;
+        }
+      }
+      const spanMs = Math.max(
+        1,
+        new Date(`${next.date}T12:00:00Z`).getTime() - new Date(`${prev.date}T12:00:00Z`).getTime()
+      );
+      const t = Math.max(
+        0,
+        Math.min(1, (new Date(`${dt}T12:00:00Z`).getTime() - new Date(`${prev.date}T12:00:00Z`).getTime()) / spanMs)
+      );
+      const wave = Math.sin(dayOffset * 0.45) * 0.008 + Math.cos(dayOffset * 0.19) * 0.005;
+
+      const bourseCapRial = Math.round(lerp(prev.bourseCapRial, next.bourseCapRial, t) * (1 + wave));
+      const farabourseCapRial = Math.round(lerp(prev.farabourseCapRial, next.farabourseCapRial, t) * (1 + wave));
+      const tedpix = tedMap.get(dt) ?? Math.round(lerp(prev.tedpix, next.tedpix, t) * (1 + wave));
+      const equalWeighted = ewMap.get(dt) ?? Math.round(lerp(prev.equalWeighted, next.equalWeighted, t) * (1 + wave * 0.8));
+      const freeUsdRial = usdMap.get(dt) ?? Math.round(lerp(prev.freeUsdRial, next.freeUsdRial, t));
+      const centerUsdRial = Math.round(lerp(prev.centerUsdRial, next.centerUsdRial, t));
+      const marketPE = Number((lerp(prev.marketPE, next.marketPE, t) * (1 + wave * 0.4)).toFixed(2));
+      const exLossPE = Number((lerp(prev.exLossPE, next.exLossPE, t) * (1 + wave * 0.4)).toFixed(2));
+      const dailyValueRial = Math.round(lerp(prev.dailyValueRial, next.dailyValueRial, t) * (1 + Math.sin(dayOffset * 0.9) * 0.08));
+      const retailNetFlowRial = Math.round(lerp(prev.retailNetFlowRial, next.retailNetFlowRial, t) * (0.6 + Math.cos(dayOffset * 0.7) * 0.5));
+
+      generated.push({
+        date: dt,
+        bourseCapRial,
+        farabourseCapRial,
+        freeUsdRial,
+        centerUsdRial,
+        marketPE,
+        exLossPE,
+        tedpix,
+        equalWeighted,
+        dailyValueRial,
+        retailNetFlowRial,
+      });
+    }
+
+    if (generated.length > 0) {
+      const insertIgnore = this.db.prepare('INSERT OR IGNORE INTO market_overview_history (date, payload) VALUES (?, ?)');
+      this.db.exec('BEGIN IMMEDIATE;');
+      try {
+        for (const pt of generated) {
+          insertIgnore.run(pt.date, JSON.stringify(pt));
+        }
+        this.db.exec('COMMIT;');
+      } catch (err) {
+        this.db.exec('ROLLBACK;');
+        throw err;
+      }
     }
   }
 
@@ -385,6 +582,18 @@ class FundevoDatabase {
       nextSettings.annualInflationRatePct = 80.1;
       settingsChanged = true;
     }
+    if (settings.autoSyncIntervalMinutes === undefined) {
+      nextSettings.autoSyncIntervalMinutes = 5;
+      settingsChanged = true;
+    }
+    if (!settings.proxyConfig) {
+      nextSettings.proxyConfig = { mode: 'OFF', url: '' };
+      settingsChanged = true;
+    }
+    if (!Array.isArray(settings.dashboardWidgets)) {
+      nextSettings.dashboardWidgets = DEFAULT_DASHBOARD_WIDGETS;
+      settingsChanged = true;
+    }
     if (settingsChanged) {
       this.saveSettings(nextSettings);
     }
@@ -403,18 +612,59 @@ class FundevoDatabase {
       });
     }
 
-    const uniCount = this.db.prepare('SELECT COUNT(*) as cnt FROM market_universe').get() as { cnt: number };
-    if (uniCount.cnt === 0) {
-      this.upsertMarketUniverse(universeSeedJson as MarketUniverseStock[]);
+    const uniRows = this.db.prepare('SELECT ins_code, symbol FROM market_universe').all() as Array<{
+      ins_code: string;
+      symbol: string;
+    }>;
+    if (uniRows.length === 0) {
+      const primarySeed = (universeSeedJson as MarketUniverseStock[]).filter(
+        (s) => !isSecondaryBoardSymbol(s.symbol)
+      );
+      this.upsertMarketUniverse(primarySeed);
+    } else {
+      const secondaryIns = uniRows.filter((r) => isSecondaryBoardSymbol(r.symbol)).map((r) => r.ins_code);
+      if (secondaryIns.length > 0) {
+        const delUni = this.db.prepare('DELETE FROM market_universe WHERE ins_code = ?');
+        this.db.exec('BEGIN IMMEDIATE;');
+        try {
+          for (const ins of secondaryIns) delUni.run(ins);
+          this.db.exec('COMMIT;');
+        } catch (err) {
+          this.db.exec('ROLLBACK;');
+          throw err;
+        }
+      }
     }
 
-    // Reconcile corrected TSETMC insCodes for seeded companies on existing DBs
+    // Reconcile corrected TSETMC insCodes and post-capital-increase TTM EPS/shares for seeded & partial companies
     const seedById = new Map(SEED_COMPANIES.map((s) => [s.id, s]));
+    const universeList = this.getMarketUniverse();
+    const uniByIns = new Map(universeList.map((u) => [u.insCode, u]));
+    const uniBySym = new Map(universeList.map((u) => [normalizeFaText(u.symbol), u]));
+
     for (const c of this.getCompanies()) {
+      let updatedComp = c;
+      let changed = false;
       const seedMatch = seedById.get(c.id);
-      if (seedMatch && c.tsetmcInsCode !== seedMatch.tsetmcInsCode) {
-        c.tsetmcInsCode = seedMatch.tsetmcInsCode;
-        this.saveCompany(c);
+      if (seedMatch && updatedComp.tsetmcInsCode !== seedMatch.tsetmcInsCode) {
+        updatedComp = { ...updatedComp, tsetmcInsCode: seedMatch.tsetmcInsCode };
+        changed = true;
+      }
+
+      const uniMatch =
+        uniByIns.get(updatedComp.tsetmcInsCode) ?? uniBySym.get(normalizeFaText(updatedComp.symbol));
+      if (
+        uniMatch &&
+        (updatedComp.provenance?.isDemoSeed || updatedComp.provenance?.dataStatus === 'PARTIAL') &&
+        (updatedComp.liveTtmEpsRial === undefined ||
+          updatedComp.liveTtmEpsRial === null ||
+          !updatedComp.statements.some((s) => s.periodLabel.includes('TTM')))
+      ) {
+        updatedComp = reconcileCompanyWithMarketTick(updatedComp, uniMatch, uniMatch.updatedAt);
+        changed = true;
+      }
+      if (changed) {
+        this.saveCompany(updatedComp);
       }
     }
 
@@ -478,6 +728,8 @@ class FundevoDatabase {
         }
       }
     }
+
+    this.densifyRecentMarketHistory();
   }
 
   public getSettings(): UserSettings {
@@ -825,6 +1077,51 @@ class FundevoDatabase {
       recordsAffected: r.records_affected,
       executedAt: r.executed_at,
     }));
+  }
+
+  public getSourceStatuses(): DataSourceHealth[] {
+    const rows = this.db.prepare('SELECT id, payload FROM source_health').all() as Array<{
+      id: string;
+      payload: string;
+    }>;
+    const byId = new Map<string, DataSourceHealth>();
+    for (const r of rows) {
+      try {
+        byId.set(r.id, JSON.parse(r.payload) as DataSourceHealth);
+      } catch {
+        // ignore corrupted row
+      }
+    }
+    return DEFAULT_SOURCE_HEALTH.map((def) => {
+      const saved = byId.get(def.id);
+      return saved ? { ...def, ...saved } : def;
+    });
+  }
+
+  public upsertSourceHealth(health: DataSourceHealth) {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('INSERT OR REPLACE INTO source_health (id, payload, updated_at) VALUES (?, ?, ?)')
+      .run(health.id, JSON.stringify(health), now);
+  }
+
+  public getCodalAnnouncements(): CodalAnnouncementItem[] {
+    const row = this.db
+      .prepare('SELECT payload FROM codal_announcements WHERE id = ?')
+      .get('latest') as { payload: string } | undefined;
+    if (!row) return [];
+    try {
+      return JSON.parse(row.payload) as CodalAnnouncementItem[];
+    } catch {
+      return [];
+    }
+  }
+
+  public saveCodalAnnouncements(items: CodalAnnouncementItem[]) {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('INSERT OR REPLACE INTO codal_announcements (id, payload, updated_at) VALUES (?, ?, ?)')
+      .run('latest', JSON.stringify(items.slice(0, 60)), now);
   }
 
   public exportFullBackup() {

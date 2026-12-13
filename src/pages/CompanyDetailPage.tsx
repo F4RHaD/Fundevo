@@ -10,7 +10,10 @@ import {
 } from 'recharts';
 import { Calculator, Download, Printer, Save, Star } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { DataFreshnessBadge } from '../components/DataFreshnessBadge';
 import { HelpTip } from '../components/HelpTip';
+import { SymbolSearchSelect } from '../components/SymbolSearchSelect';
+import { WidgetCard } from '../components/WidgetCard';
 import { formatMoney, formatNumber, formatPct, toPersianDigits, unitLabelFa } from '../domain/currency';
 import { formatJalaliDateTime } from '../domain/jalali';
 import { buildThreeStatementForecast } from '../domain/modeling';
@@ -124,9 +127,53 @@ export const CompanyDetailPage: React.FC = () => {
         navTotalRial,
         holdingDiscountPct: latestStmt.holdingDiscountPct,
         sotpSegments: company.valuationParams.sotpSegments,
+        liveTtmEpsRial: company.liveTtmEpsRial,
+        liveTsetmcPE: company.liveTsetmcPE,
       },
     });
   }, [company, latestStmt, analyzed, liveForecast, draftWacc, draftTerminalG]);
+
+  const symbolOptions = useMemo(
+    () =>
+      (data?.analyzedCompanies ?? []).map((a) => ({
+        id: a.company.id,
+        symbol: a.company.symbol,
+        nameFa: a.company.nameFa,
+        industryLabelFa: a.company.industryLabelFa,
+        inWatchlist: (data?.watchlist ?? []).includes(a.company.id),
+      })),
+    [data?.analyzedCompanies, data?.watchlist]
+  );
+
+  const footballFieldData = useMemo(() => {
+    if (!company || !liveValuation || !analyzed) return [];
+    return [
+      { method: 'قیمت فعلی بازار', value: company.currentPriceRial },
+      ...(liveValuation.dcfIntrinsicPerShareRial !== null
+        ? [{ method: 'DCF (تنزیل جریان نقد)', value: liveValuation.dcfIntrinsicPerShareRial }]
+        : []),
+      ...(liveValuation.peRelativePerShareRial !== null
+        ? [{ method: 'P/E نسبی صنعت', value: liveValuation.peRelativePerShareRial }]
+        : []),
+      ...(liveValuation.navPerShareRial !== null || liveValuation.bookValuePerShareRial !== null
+        ? [
+            {
+              method: liveValuation.navPerShareRial !== null ? 'NAV هر سهم' : 'ارزش دفتری (BVPS)',
+              value: (liveValuation.navPerShareRial ?? liveValuation.bookValuePerShareRial) || 0,
+            },
+          ]
+        : []),
+      ...(analyzed.scenarioValues.bearPerShareRial !== null
+        ? [{ method: 'سناریوی بدبینانه (Bear)', value: analyzed.scenarioValues.bearPerShareRial }]
+        : []),
+      ...(analyzed.scenarioValues.basePerShareRial !== null
+        ? [{ method: 'سناریوی پایه (Base)', value: analyzed.scenarioValues.basePerShareRial }]
+        : []),
+      ...(analyzed.scenarioValues.bullPerShareRial !== null
+        ? [{ method: 'سناریوی خوش‌بینانه (Bull)', value: analyzed.scenarioValues.bullPerShareRial }]
+        : []),
+    ];
+  }, [company, liveValuation, analyzed]);
 
   const liveReverseDcf = useMemo(() => {
     if (!company || !draftAssumptions) return null;
@@ -225,23 +272,22 @@ export const CompanyDetailPage: React.FC = () => {
           <h2 className="whitespace-nowrap text-base font-bold text-slate-900 dark:text-slate-100">
             {company.symbol} — {company.nameFa}
           </h2>
+          <DataFreshnessBadge
+            observedAt={company.epsUpdatedAt ?? company.provenance.observedAt}
+            label={`داده ${company.symbol}`}
+            source={company.provenance.source}
+          />
           <span className="text-slate-300 dark:text-slate-700">|</span>
           <label htmlFor="company-selector" className="text-xs font-medium text-slate-500 dark:text-slate-400">
             تغییر نماد:
           </label>
-          <select
+          <SymbolSearchSelect
             id="company-selector"
+            options={symbolOptions}
             value={company.id}
-            onChange={(e) => setSelectedCompanyId(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white/85 px-3 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800/80"
-          >
-            {data.analyzedCompanies.map((a) => (
-              <option key={a.company.id} value={a.company.id}>
-                {data.watchlist.includes(a.company.id) ? '★ ' : ''}
-                {a.company.symbol} — {a.company.nameFa} ({a.company.industryLabelFa})
-              </option>
-            ))}
-          </select>
+            onChange={setSelectedCompanyId}
+            className="min-w-[240px]"
+          />
           <span className="text-xs text-slate-500 dark:text-slate-400">
             بازار: {company.market === 'BOURSE' ? 'بورس' : 'فرابورس'} · شناسه TSETMC: {toPersianDigits(company.tsetmcInsCode)}
           </span>
@@ -432,9 +478,18 @@ export const CompanyDetailPage: React.FC = () => {
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Multi-Method Valuation Table */}
-            <div className="glass-panel lg:col-span-6 space-y-4 rounded-2xl border p-5">
-              <div className="flex items-center justify-between border-b border-slate-200/70 pb-3 dark:border-slate-800">
-                <h3 className="text-sm font-bold">خلاصه روش‌های ارزش‌گذاری متناسب با صنعت</h3>
+            <WidgetCard
+              widgetId="company-valuation-summary"
+              title={`خلاصه ارزش‌گذاری ${company.symbol}`}
+              subtitle="مضارب کلیدی، P/E تابلو و روش‌های متناسب با صنعت"
+              badge={
+                <DataFreshnessBadge
+                  observedAt={company.epsUpdatedAt ?? company.provenance.observedAt}
+                  label={`داده ${company.symbol}`}
+                  source={company.provenance.source}
+                />
+              }
+              headerExtra={
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -452,8 +507,10 @@ export const CompanyDetailPage: React.FC = () => {
                     فرمول MOS
                   </button>
                 </div>
-              </div>
-
+              }
+              className="lg:col-span-6"
+              bodyClassName="space-y-4"
+            >
               {/* Valuation Trio Side-by-Side: DCF, Relative P/E, NAV/Book */}
               <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
                 <div className="rounded-xl border border-teal-200/80 bg-teal-50/55 p-3 dark:border-teal-900/50 dark:bg-teal-950/30">
@@ -508,27 +565,27 @@ export const CompanyDetailPage: React.FC = () => {
                 </div>
                 <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800/80 dark:bg-slate-950/45">
                   <div className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                    <span>P/E نرمال‌شده / فوروارد</span>
+                    <span>P/E تابلو (TTM) / نرمال</span>
                     <HelpTip
-                      title="P/E نرمال‌شده و P/E پیش‌رو (Forward)"
-                      description="P/E نرمال‌شده بر اساس میانگین سود تعدیل‌شده (بدون سود و زیان غیرعملیاتی و اقلام تک‌رویداد) محاسبه می‌شود؛ P/E فوروارد نسبت قیمت روز به سود پیش‌بینی سال اول مدل است."
+                      title="P/E تابلو (TTM) و P/E نرمال‌شده"
+                      description="P/E تابلو بر اساس آخرین EPS دوازده‌ماهه (TTM) متناسب با تعداد سهام جدید پس از افزایش سرمایه است؛ P/E نرمال‌شده بدون اقلام غیرتکرارشونده محاسبه می‌شود."
                     />
                   </div>
-                  <div className="mt-1 font-mono-num font-bold">
-                    {formatNumber(liveValuation.normalizedPE, 2)} / {formatNumber(liveValuation.forwardPE, 2)}
+                  <div className="mt-1 font-mono-num font-bold text-teal-700 dark:text-teal-400">
+                    {formatNumber(liveValuation.trailingPE, 2)}{' '}
+                    <span className="text-slate-500 dark:text-slate-400">/ {formatNumber(liveValuation.normalizedPE, 2)}</span>
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800/80 dark:bg-slate-950/45">
                   <div className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                    <span>P/B و P/S</span>
+                    <span>P/E فوروارد / P/B و P/S</span>
                     <HelpTip
-                      title="نسبت‌های P/B و P/S"
-                      description="P/B (قیمت به ارزش دفتری): نسبت ارزش بازار به حقوق صاحبان سهام (بسیار مهم برای بانک، بیمه و شرکت‌های سرمایه‌گذاری). P/S (قیمت به فروش): نسبت ارزش بازار به کل درآمد فروش سالانه (در دوره‌های حاشیه سود پایین یا تورمی پایدارتر از P/E است)."
-                      directionHint="کمتر بودن P/B و P/S از میانگین صنعت با حفظ حاشیه سود، نشانه ارزانی نسبی سهم است."
+                      title="نسبت‌های P/B و P/S و P/E پیش‌رو"
+                      description="P/E فوروارد بر اساس پیش‌بینی سال اول مدل؛ P/B نسبت قیمت به ارزش دفتری و P/S نسبت ارزش بازار به کل فروش سالانه است."
                     />
                   </div>
                   <div className="mt-1 font-mono-num font-bold">
-                    {formatNumber(liveValuation.priceToBook, 2)} / {formatNumber(liveValuation.priceToSales, 2)}
+                    {formatNumber(liveValuation.forwardPE, 2)} · {formatNumber(liveValuation.priceToBook, 2)} / {formatNumber(liveValuation.priceToSales, 2)}
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-200/70 bg-white/55 p-3 dark:border-slate-800/80 dark:bg-slate-950/45">
@@ -576,7 +633,7 @@ export const CompanyDetailPage: React.FC = () => {
                   )}
                 </div>
               )}
-            </div>
+            </WidgetCard>
 
             {/* Bear / Base / Bull Scenarios + Reverse DCF */}
             <div className="glass-panel lg:col-span-6 space-y-4 rounded-2xl border p-5">
@@ -616,12 +673,49 @@ export const CompanyDetailPage: React.FC = () => {
             </div>
           </div>
 
+          {/* Football Field Valuation Comparison Chart */}
+          <WidgetCard
+            widgetId="company-football-field"
+            title={`مقایسه روش‌های ارزش‌گذاری ${company.symbol} (Football Field)`}
+            subtitle={`قیمت روز بازار در برابر روش‌های DCF، P/E نسبی، NAV و سناریوها (${unitLabelFa(unit)})`}
+          >
+            <div className="h-64 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart layout="vertical" data={footballFieldData} margin={{ top: 5, right: 20, left: 10, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
+                  <XAxis
+                    type="number"
+                    tick={{ fontSize: 11 }}
+                    tickFormatter={(v) => formatMoney(Number(v), unit, { includeUnit: false })}
+                  />
+                  <YAxis type="category" dataKey="method" width={140} tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null;
+                      const pt = payload[0]?.payload as { method?: string; value?: number } | undefined;
+                      return (
+                        <div className="glass-tooltip rounded-xl px-3 py-1.5 text-xs" dir="rtl">
+                          <span className="font-semibold">{pt?.method}: </span>
+                          <span className="font-mono-num font-bold text-teal-700 dark:text-teal-400">
+                            {formatMoney(pt?.value ?? 0, unit)}
+                          </span>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Bar dataKey="value" fill="#0f766e" radius={[0, 6, 6, 0]} isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </WidgetCard>
+
           {/* 2D Sensitivity Matrix */}
-          <div className="glass-panel rounded-2xl border p-5">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              ماتریس تحلیل حساسیت دومتغیره (WACC در برابر نرخ رشد پایانی g)
-            </h3>
-            <div className="mt-3 overflow-x-auto">
+          <WidgetCard
+            widgetId="company-sensitivity-matrix"
+            title="ماتریس تحلیل حساسیت دومتغیره (WACC در برابر نرخ رشد پایانی g)"
+            subtitle={`ارزش ذاتی هر سهم بر حسب ${unitLabelFa(unit)}`}
+          >
+            <div className="overflow-x-auto">
               <table className="w-full text-center text-xs">
                 <thead>
                   <tr className="border-b border-slate-100 text-slate-500 dark:border-slate-800 dark:text-slate-400">
@@ -659,7 +753,7 @@ export const CompanyDetailPage: React.FC = () => {
                 </tbody>
               </table>
             </div>
-          </div>
+          </WidgetCard>
         </div>
       )}
 
@@ -932,9 +1026,13 @@ export const CompanyDetailPage: React.FC = () => {
       {/* TAB 4: QUALITY, MOAT & AUDIT */}
       {activeTab === 'QUALITY' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="glass-panel lg:col-span-6 rounded-2xl border p-5">
-            <h3 className="text-sm font-bold">تفکیک ۷ محور امتیاز کیفیت کسب‌وکار ({toPersianDigits(quality.qualityScore)} / ۱۰۰)</h3>
-            <div className="mt-4 h-64 w-full" dir="ltr">
+          <WidgetCard
+            widgetId="company-quality-pillars"
+            title={`تفکیک ۷ محور امتیاز کیفیت کسب‌وکار ${company.symbol}`}
+            subtitle={`امتیاز کل: ${toPersianDigits(quality.qualityScore)} / ۱۰۰`}
+            className="lg:col-span-6"
+          >
+            <div className="h-64 w-full" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   layout="vertical"
@@ -969,7 +1067,7 @@ export const CompanyDetailPage: React.FC = () => {
                 </BarChart>
               </ResponsiveContainer>
             </div>
-          </div>
+          </WidgetCard>
 
           <div className="lg:col-span-6 space-y-4">
             <div className="glass-panel rounded-2xl border p-5">
@@ -1039,14 +1137,16 @@ export const CompanyDetailPage: React.FC = () => {
 
       {/* TAB 5: STAGE 1 LIQUIDITY */}
       {activeTab === 'LIQUIDITY' && (
-        <div className="glass-panel rounded-2xl border p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
-            <h3 className="text-sm font-bold">جزئیات غربالگری نقدشوندگی و صف‌های معاملاتی (پنجره ۲۰، ۶۰ و ۹۰ روزه)</h3>
-            <span className="font-mono-num text-sm font-bold text-teal-700 dark:text-teal-400">
+        <WidgetCard
+          widgetId="company-liquidity-summary"
+          title={`نقدشوندگی و صف‌های معاملاتی ${company.symbol}`}
+          subtitle="پنجره ۲۰، ۶۰ و ۹۰ روزه"
+          headerExtra={
+            <span className="font-mono-num text-xs font-bold text-teal-700 dark:text-teal-400">
               امتیاز: {toPersianDigits(liquidity.score)} / ۱۰۰ ({liquidity.statusLabelFa})
             </span>
-          </div>
-
+          }
+        >
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 text-xs">
             <div>
               <div className="text-slate-500">میانگین ارزش ۲۰ روزه</div>
@@ -1081,7 +1181,7 @@ export const CompanyDetailPage: React.FC = () => {
               <div className="mt-1 font-mono-num font-bold">{formatNumber(liquidity.valueCV20d, 2)}</div>
             </div>
           </div>
-        </div>
+        </WidgetCard>
       )}
 
       {/* TAB 6: PEERS, DILUTION & MODEL SNAPSHOTS */}

@@ -2,8 +2,6 @@ name: Build Setup & Portable Desktop App
 
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
   workflow_dispatch:

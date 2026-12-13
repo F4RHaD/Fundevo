@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { RefreshCw, Save, TrendingDown, TrendingUp } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { DataFreshnessBadge } from '../components/DataFreshnessBadge';
 import { HelpTip } from '../components/HelpTip';
-import { formatNumber, formatPct, toPersianDigits } from '../domain/currency';
+import { WidgetCard } from '../components/WidgetCard';
+import { formatMoney, formatNumber, formatPct, toPersianDigits } from '../domain/currency';
 import { formatJalaliDateTime } from '../domain/jalali';
 import { computeGoldMacroGauge } from '../domain/macroAndFx';
 
@@ -30,6 +32,45 @@ export const GoldCommoditiesPage: React.FC = () => {
       centralBankDemandTonnesAnnual: cbDemandInput,
     });
   }, [macro, etfFlowInput, cbDemandInput]);
+
+  const unit = data?.settings.currencyUnit ?? 'TOMAN';
+  const freeUsdRial = data?.latestRates.freeUsd?.rateValueRial ?? 0;
+
+  const bubbleRows = useMemo(() => {
+    if (!data || !macro?.goldUsdPerOz || !freeUsdRial) return [];
+    const ozGrams = 31.1034768;
+    const gold18kSeries = data.assetSeries.find((s) => s.id === 'gold_18k');
+    const coinSeries = data.assetSeries.find((s) => s.id === 'emami_coin');
+    const spot18kRial = gold18kSeries?.points[gold18kSeries.points.length - 1]?.value ?? null;
+    const spotCoinRial = coinSeries?.points[coinSeries.points.length - 1]?.value ?? null;
+
+    const intrinsic18kRial = Math.round((macro.goldUsdPerOz / ozGrams) * 0.75 * freeUsdRial);
+    const intrinsicCoinRial = Math.round((macro.goldUsdPerOz / ozGrams) * 8.133 * 0.9 * freeUsdRial);
+
+    const calcBubble = (spot: number | null, intrinsic: number) =>
+      spot !== null && intrinsic > 0 ? ((spot - intrinsic) / intrinsic) * 100 : null;
+
+    return [
+      {
+        id: 'gold_18k',
+        labelFa: 'هر گرم طلای ۱۸ عیار',
+        spotRial: spot18kRial,
+        intrinsicRial: intrinsic18kRial,
+        bubbleRial: spot18kRial !== null ? spot18kRial - intrinsic18kRial : null,
+        bubblePct: calcBubble(spot18kRial, intrinsic18kRial),
+        source: gold18kSeries?.source ?? 'Tabloo',
+      },
+      {
+        id: 'emami_coin',
+        labelFa: 'سکه تمام بهار آزادی (امامی)',
+        spotRial: spotCoinRial,
+        intrinsicRial: intrinsicCoinRial,
+        bubbleRial: spotCoinRial !== null ? spotCoinRial - intrinsicCoinRial : null,
+        bubblePct: calcBubble(spotCoinRial, intrinsicCoinRial),
+        source: coinSeries?.source ?? 'Tabloo',
+      },
+    ];
+  }, [data, macro?.goldUsdPerOz, freeUsdRial]);
 
   if (!data || !macro || !gaugeEval) return null;
 
@@ -104,6 +145,11 @@ export const GoldCommoditiesPage: React.FC = () => {
           </p>
         </div>
         <div className="flex items-center gap-3">
+          <DataFreshnessBadge
+            observedAt={macro.updatedAt}
+            label="داده‌های کلان طلا"
+            source="Yahoo Finance + FRED"
+          />
           <span className="text-xs text-slate-500 dark:text-slate-400">
             بروزرسانی: {formatJalaliDateTime(macro.updatedAt)}
           </span>
@@ -121,20 +167,22 @@ export const GoldCommoditiesPage: React.FC = () => {
 
       {/* Top Grid: Semi-Circular SVG Gauge + Interactive ETF/CB Controls */}
       <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="glass-panel lg:col-span-6 rounded-2xl border p-5 flex flex-col items-center justify-between">
-          <div className="flex w-full items-center justify-between border-b border-slate-200/70 pb-3 dark:border-slate-800">
+        <WidgetCard
+          widgetId="gold-macro-gauge"
+          title="دماسنج کلان طلا و فلزات گرانبها"
+          subtitle="گیج چشم‌انداز اونس XAU بر اساس متغیرهای کلان"
+          headerExtra={
             <div className="flex items-center gap-1.5">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                گیج چشم‌انداز قیمت جهانی طلا (اونس XAU)
-              </h3>
               <HelpTip
                 title="نحوه امتیازدهی گیج طلا"
                 description="امتیاز از ۰ (بسیار نزولی) تا ۱۰۰ (بسیار صعودی) از ترکیب وزنی نرخ بهره واقعی ۱۰ ساله آمریکا، شاخص دلار جهانی DXY، شکاف نرخ بهره و تورم آمریکا، اوراق ۱۰ ساله، جریان پول ETF و خرید بانک‌های مرکزی محاسبه می‌شود."
               />
+              <span className={`text-xs font-bold ${regimeColorClass}`}>{gaugeEval.regimeLabelFa}</span>
             </div>
-            <span className={`text-xs font-bold ${regimeColorClass}`}>{gaugeEval.regimeLabelFa}</span>
-          </div>
-
+          }
+          className="lg:col-span-6"
+          bodyClassName="flex flex-col items-center justify-between"
+        >
           {/* Custom Semi-Circular SVG Gauge */}
           <div className="my-4 w-full max-w-[340px]">
             <svg viewBox="0 0 320 180" className="w-full overflow-visible" role="img" aria-label={`امتیاز چشم‌انداز طلا ${gaugeEval.score} از ۱۰۰`}>
@@ -183,7 +231,7 @@ export const GoldCommoditiesPage: React.FC = () => {
           <p className="w-full rounded-xl bg-white/55 p-3 text-xs leading-6 text-slate-600 dark:bg-slate-950/45 dark:text-slate-300">
             {gaugeEval.summaryFa}
           </p>
-        </div>
+        </WidgetCard>
 
         {/* Interactive Assumptions + Cross-Commodity Signals */}
         <div className="lg:col-span-6 space-y-6">
@@ -378,6 +426,54 @@ export const GoldCommoditiesPage: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* Domestic Gold & Coin Intrinsic vs Spot Bubble Table */}
+      <WidgetCard
+        widgetId="gold-bubble-table"
+        title="حباب سکه امامی، طلای ۱۸ عیار و اونس جهانی"
+        subtitle={`مبنای ارزش ذاتی: اونس طلا (${macro.goldUsdPerOz ? `$${formatNumber(macro.goldUsdPerOz, 1)}` : '—'}) × دلار آزاد (${freeUsdRial ? formatMoney(freeUsdRial, unit) : '—'})`}
+      >
+        <div className="overflow-x-auto">
+          <table className="w-full text-right text-xs">
+            <thead>
+              <tr className="border-b border-slate-200/70 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <th className="py-2.5 font-medium">دارایی</th>
+                <th className="py-2.5 font-medium">قیمت روز بازار</th>
+                <th className="py-2.5 font-medium">ارزش ذاتی دلاری (بدون حباب)</th>
+                <th className="py-2.5 font-medium">حباب قیمتی</th>
+                <th className="py-2.5 font-medium">درصد حباب</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/80">
+              {bubbleRows.map((row) => (
+                <tr key={row.id} className="hover:bg-slate-100/50 dark:hover:bg-slate-800/40">
+                  <td className="py-3 font-bold text-slate-900 dark:text-slate-100">{row.labelFa}</td>
+                  <td className="py-3 font-mono-num font-semibold">
+                    {row.spotRial !== null ? formatMoney(row.spotRial, unit) : 'ناموجود'}
+                  </td>
+                  <td className="py-3 font-mono-num text-slate-700 dark:text-slate-300">
+                    {formatMoney(row.intrinsicRial, unit)}
+                  </td>
+                  <td className="py-3 font-mono-num">
+                    {row.bubbleRial !== null ? formatMoney(row.bubbleRial, unit) : '—'}
+                  </td>
+                  <td
+                    className={`py-3 font-mono-num font-bold ${
+                      (row.bubblePct ?? 0) > 10
+                        ? 'text-rose-700 dark:text-rose-400'
+                        : (row.bubblePct ?? 0) > 0
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {row.bubblePct !== null ? formatPct(row.bubblePct, 1, true) : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </WidgetCard>
 
       {/* Factor-by-Factor Driver Attribution Table */}
       <section className="glass-panel rounded-2xl border p-5">

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { CalendarDays, Download, ExternalLink, Plus } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { WidgetCard } from '../components/WidgetCard';
 import { evaluateDividendEligibility } from '../domain/assets';
 import { displayAmountToRial, formatMoney, formatPct, toPersianDigits, unitLabelFa } from '../domain/currency';
 import {
@@ -284,7 +285,12 @@ export const FinancialCalendarPage: React.FC = () => {
 
       {/* Main Split: Calendar/List + Selected Event Eligibility Detail */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="glass-panel lg:col-span-7 rounded-2xl border p-5">
+        <WidgetCard
+          widgetId="calendar-agm-timeline"
+          title="تقویم مجامع و پرداخت سود نقدی"
+          subtitle={`${toPersianDigits(filteredEvents.length)} رویداد ثبت‌شده`}
+          className="lg:col-span-7"
+        >
           {viewMode === 'MONTH' ? (
             <div>
               <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
@@ -303,7 +309,7 @@ export const FinancialCalendarPage: React.FC = () => {
                         setJMonth((m) => m - 1);
                       }
                     }}
-                    className="rounded-md border border-slate-200 px-2.5 py-1 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                    className="rounded-md border border-slate-200 px-2.5 py-1 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
                   >
                     ماه قبل
                   </button>
@@ -317,7 +323,7 @@ export const FinancialCalendarPage: React.FC = () => {
                         setJMonth((m) => m + 1);
                       }
                     }}
-                    className="rounded-md border border-slate-200 px-2.5 py-1 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                    className="rounded-md border border-slate-200 px-2.5 py-1 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
                   >
                     ماه بعد
                   </button>
@@ -394,7 +400,7 @@ export const FinancialCalendarPage: React.FC = () => {
               </table>
             </div>
           )}
-        </div>
+        </WidgetCard>
 
         {/* Event Detail & Dividend Eligibility Logic */}
         <div className="glass-panel lg:col-span-5 rounded-2xl border p-5 space-y-4">

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, session } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -289,6 +289,30 @@ app.whenReady().then(async () => {
 
     const targetUrl = `http://127.0.0.1:${started.port}`;
     writeLog(`Embedded server ready at ${targetUrl} in ${Date.now() - startMs}ms (db=${dbPath})`);
+
+    if (!isSmokeTest) {
+      httpGetJson(`${targetUrl}/api/bootstrap`)
+        .then((boot) => {
+          const proxyCfg = boot && boot.settings && boot.settings.proxyConfig;
+          if (!proxyCfg || proxyCfg.mode === 'OFF') {
+            return session.defaultSession.setProxy({ mode: 'direct' });
+          }
+          if (proxyCfg.mode === 'SYSTEM') {
+            return session.defaultSession.setProxy({ mode: 'system' });
+          }
+          if (proxyCfg.mode === 'MANUAL' && proxyCfg.url) {
+            return session.defaultSession.setProxy({
+              proxyRules: String(proxyCfg.url).trim(),
+              proxyBypassRules: '<local>,127.0.0.1,localhost',
+            });
+          }
+          return undefined;
+        })
+        .catch(() => {
+          // Non-critical if bootstrap proxy setup skipped
+        });
+    }
+
     if (mainWindow) {
       mainWindow.loadURL(targetUrl);
     } else {

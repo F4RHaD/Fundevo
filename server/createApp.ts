@@ -4,22 +4,27 @@ import {
   provisionCompaniesFromUniverseBulk,
   provisionCompanyFromUniverse,
   syncAssetBenchmarks,
+  syncCodalAdapter,
   syncExchangeRateAdapters,
   syncGoldMacroAdapters,
   syncMarketDataAdapters,
   syncMarketUniverseFromTsetmc,
+  syncTsetmcHistoricalIndices,
   syncTsetmcLiveOverviewAndClientType,
 } from './adapters/marketAdapters';
+import { testProxyConnectivity } from './adapters/httpClient';
 import { analyzeCompany } from '../src/domain/analyzer';
 import { computeMarketStatus, toJalali } from '../src/domain/jalali';
 import { computeAggregateMarketPE } from '../src/domain/ratios';
 import { computeDollarizedMarketCap, formatNumber } from '../src/domain/currency';
+import { isSecondaryBoardSymbol } from '../src/domain/widgets';
 import type {
   CompanyEntity,
   DividendCalendarEvent,
   ExchangeRateRecord,
   MarketHoliday,
   PortfolioHolding,
+  ProxyConfig,
   UserSettings,
 } from '../src/domain/types';
 import type { SavedScreenerFilter } from './db';
@@ -30,7 +35,7 @@ export function buildBootstrapPayload() {
   const marketHistory = db.getMarketHistory();
   const exchangeRates = db.getExchangeRates();
   const companies = db.getCompanies();
-  const marketUniverse = db.getMarketUniverse();
+  const marketUniverse = db.getMarketUniverse().filter((u) => !isSecondaryBoardSymbol(u.symbol));
   const assetSeries = db.getAssetSeries();
   const dividendEvents = db.getDividendEvents();
   const watchlist = db.getWatchlist();
@@ -239,40 +244,53 @@ export function buildBootstrapPayload() {
     screenerFilters,
     syncLogs,
     goldMacro,
+    sourceStatuses: db.getSourceStatuses(),
+    codalAnnouncements: db.getCodalAnnouncements(),
   };
 }
 
 let lastAutoSyncAttemptAt = 0;
 let activeAutoSyncPromise: Promise<void> | null = null;
-const AUTO_SYNC_COOLDOWN_MS = 5 * 60_000;
 
 export function triggerBackgroundAutoSyncIfStale(force = false) {
   if (process.env.DISABLE_STARTUP_AUTO_SYNC === '1') return;
+  const settings = db.getSettings();
+  const intervalMinutes = settings.autoSyncIntervalMinutes ?? 5;
+  if (!force && intervalMinutes <= 0) return;
+
+  const cooldownMs = Math.max(1, intervalMinutes) * 60_000;
   const now = Date.now();
   if (activeAutoSyncPromise) return;
-  if (!force && now - lastAutoSyncAttemptAt < AUTO_SYNC_COOLDOWN_MS) return;
+  if (!force && now - lastAutoSyncAttemptAt < cooldownMs) return;
 
   const liveMkt = db.getLiveMarketSnapshot();
   const isStale =
     force ||
     !liveMkt ||
     !liveMkt.updatedAt ||
-    now - new Date(liveMkt.updatedAt).getTime() > AUTO_SYNC_COOLDOWN_MS;
+    now - new Date(liveMkt.updatedAt).getTime() > cooldownMs;
 
   if (!isStale) return;
 
   lastAutoSyncAttemptAt = now;
   activeAutoSyncPromise = (async () => {
     try {
-      await syncExchangeRateAdapters();
-      const uni = await syncMarketUniverseFromTsetmc();
-      await syncTsetmcLiveOverviewAndClientType({
-        buyQueuesValueRial: uni.buyQueuesValueRial,
-        sellQueuesValueRial: uni.sellQueuesValueRial,
-      });
-      await syncGoldMacroAdapters();
+      const [fxRes, uni] = await Promise.all([
+        syncExchangeRateAdapters(),
+        syncMarketUniverseFromTsetmc(),
+      ]);
+      void fxRes;
+      await Promise.allSettled([
+        syncTsetmcLiveOverviewAndClientType({
+          buyQueuesValueRial: uni.buyQueuesValueRial,
+          sellQueuesValueRial: uni.sellQueuesValueRial,
+        }),
+        syncCodalAdapter(),
+        syncGoldMacroAdapters(),
+        syncTsetmcHistoricalIndices(),
+      ]);
     } catch {
-      // Fail gracefully without interrupting server responsiveness
+      // Errors are persisted honestly in source_health & data_sync_logs
     } finally {
       activeAutoSyncPromise = null;
     }
@@ -283,8 +301,10 @@ export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '10mb' }));
 
-  // Trigger non-blocking background live refresh after startup
+  // Trigger non-blocking background live refresh after startup and check every minute
   setTimeout(() => triggerBackgroundAutoSyncIfStale(false), 1200);
+  const pollTimer = setInterval(() => triggerBackgroundAutoSyncIfStale(false), 60_000);
+  pollTimer.unref?.();
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'fundevo-backend' });
@@ -296,6 +316,23 @@ export function createApiApp() {
       res.json(buildBootstrapPayload());
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خطای داخلی سرور' });
+    }
+  });
+
+  app.post('/api/proxy/test', async (req, res) => {
+    try {
+      const cfg = req.body as ProxyConfig;
+      const result = await testProxyConnectivity(cfg || { mode: 'OFF', url: '' });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        resolvedProxyUrl: null,
+        tsetmcOk: false,
+        codalOk: false,
+        latencyMs: 0,
+        message: err instanceof Error ? err.message : 'خطا در تست پراکسی',
+      });
     }
   });
 
