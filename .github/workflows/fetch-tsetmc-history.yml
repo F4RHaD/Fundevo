@@ -1,0 +1,79 @@
+name: Fetch TSETMC 10Y Trading Value History
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Execution mode: probe (fast schema check) or backfill (full range)'
+        required: true
+        default: 'probe'
+        type: choice
+        options:
+          - probe
+          - backfill
+      from_date:
+        description: 'Start date (YYYY-MM-DD) for backfill'
+        required: false
+        default: '2016-12-22'
+        type: string
+      to_date:
+        description: 'End date (YYYY-MM-DD) for backfill (empty = today)'
+        required: false
+        default: ''
+        type: string
+      concurrency:
+        description: 'Concurrent requests (1-6)'
+        required: false
+        default: '4'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run TSETMC Probe
+        if: ${{ inputs.mode == 'probe' }}
+        run: |
+          node scripts/fetch-tsetmc-history.mjs --mode=probe --out=tmp/tsetmc-probe-report.json
+          cat tmp/tsetmc-probe-report.json | head -c 12000
+
+      - name: Upload Probe Report
+        if: ${{ inputs.mode == 'probe' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsetmc-probe-report
+          path: tmp/tsetmc-probe-report.json
+
+      - name: Run TSETMC Backfill
+        if: ${{ inputs.mode == 'backfill' }}
+        run: |
+          TO_ARG=""
+          if [ -n "${{ inputs.to_date }}" ]; then
+            TO_ARG="--to=${{ inputs.to_date }}"
+          fi
+          node scripts/fetch-tsetmc-history.mjs \
+            --mode=backfill \
+            --from=${{ inputs.from_date }} \
+            $TO_ARG \
+            --concurrency=${{ inputs.concurrency }} \
+            --out=data/tsetmc-daily-value.json \
+            --fund-cache=data/tsetmc-fund-classification.json \
+            --identity-cache=data/tsetmc-identity-cache.json
+          ls -lh data/
+
+      - name: Upload Backfill Data Artifact
+        if: ${{ inputs.mode == 'backfill' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsetmc-daily-value-data
+          path: data/
