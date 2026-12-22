@@ -42,8 +42,8 @@ export interface MarketOverviewSnapshot {
   totalMarketCapRial: number;
   dollarizedFreeUsd: number | null;
   dollarizedCenterUsd: number | null;
-  dailyTradingValueRial: number;
-  avg30dTradingValueRial: number;
+  dailyTradingValueRial: number | null;
+  avg30dTradingValueRial: number | null;
   listedCompaniesCount: number;
   activeSymbolsCount: number;
   aggregatePE: number | null;
@@ -86,8 +86,9 @@ export interface MarketHistoryPoint {
   exLossPE: number;
   tedpix: number;
   equalWeighted: number;
-  dailyValueRial: number;
-  retailNetFlowRial: number;
+  dailyValueRial: number | null;
+  retailNetFlowRial: number | null;
+  dailyValueSource?: 'TSETMC' | 'SEED' | 'NONE';
 }
 
 export interface DataSyncLogEntry {

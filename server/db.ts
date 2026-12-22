@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_MARKET_SCHEDULE } from '../src/domain/jalali';
 import { DEFAULT_LIQUIDITY_THRESHOLDS } from '../src/domain/liquidity';
+import { isFabricatedFlatFlowPoint, type MarketHistoryPoint } from '../src/domain/marketSeries';
 import {
   DEFAULT_DASHBOARD_WIDGETS,
   isSecondaryBoardSymbol,
@@ -612,6 +613,44 @@ class FundevoDatabase {
       });
     }
 
+    // Scrub previously fabricated flat 24.5 Hemmat trading values copied onto dates after 2026-12-07
+    const histRows = this.db.prepare('SELECT date, payload FROM market_overview_history').all() as Array<{
+      date: string;
+      payload: string;
+    }>;
+    const scrubbedRows: Array<{ date: string; payload: string }> = [];
+    for (const r of histRows) {
+      try {
+        const parsed = JSON.parse(r.payload) as MarketHistoryPoint;
+        if (isFabricatedFlatFlowPoint(parsed)) {
+          scrubbedRows.push({
+            date: r.date,
+            payload: JSON.stringify({
+              ...parsed,
+              dailyValueRial: null,
+              retailNetFlowRial: null,
+              dailyValueSource: 'NONE',
+            }),
+          });
+        }
+      } catch {
+        // Ignore malformed row
+      }
+    }
+    if (scrubbedRows.length > 0) {
+      const updHist = this.db.prepare('UPDATE market_overview_history SET payload = ? WHERE date = ?');
+      this.db.exec('BEGIN IMMEDIATE;');
+      try {
+        for (const row of scrubbedRows) {
+          updHist.run(row.payload, row.date);
+        }
+        this.db.exec('COMMIT;');
+      } catch (err) {
+        this.db.exec('ROLLBACK;');
+        throw err;
+      }
+    }
+
     const uniRows = this.db.prepare('SELECT ins_code, symbol FROM market_universe').all() as Array<{
       ins_code: string;
       symbol: string;
@@ -915,7 +954,7 @@ class FundevoDatabase {
       .run(series.id, JSON.stringify(series));
   }
 
-  public upsertMarketHistoryPoint(point: (typeof SEED_MARKET_HISTORY)[number]) {
+  public upsertMarketHistoryPoint(point: MarketHistoryPoint) {
     this.db
       .prepare('INSERT OR REPLACE INTO market_overview_history (date, payload) VALUES (?, ?)')
       .run(point.date, JSON.stringify(point));

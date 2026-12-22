@@ -16,6 +16,7 @@ import {
 import {
   buildMarketHistoryFromIndices,
   extractTablooItems,
+  mergeDatedSeriesPoints,
   parseTindexBoards,
   parseTindexHistoryPayload,
   type TablooLatestPayload,
@@ -923,20 +924,27 @@ export async function syncTsetmcHistoricalIndices(): Promise<number> {
     let ewPts = parseIndex(ewRes);
     let usedBackup = false;
 
-    // Fallback to Tindex daily history when cdn.tsetmc.com is blocked/timing out
+    // Fallback to Tindex daily (1y) + long-term (all) history when cdn.tsetmc.com is blocked/timing out
     if (tedPts.length < 10) {
       const tindexHeaders = { Referer: 'https://tindex.app/', Origin: 'https://tindex.app' };
-      const [tTedRes, tEwRes, tBoardsRes] = await Promise.allSettled([
+      const [tTedRes, tTedAllRes, tEwRes, tBoardsRes] = await Promise.allSettled([
         fetchWithRetry('https://tindex.app/_data/indicators/tedpix/history/?range=1y&lang=fa', 1, tindexHeaders),
+        fetchWithRetry('https://tindex.app/_data/indicators/tedpix/history/?range=all&lang=fa', 1, tindexHeaders),
         fetchWithRetry('https://tindex.app/_data/indicators/TEDPIX-EQUAL-WEIGHT/history/?range=1y&lang=fa', 1, tindexHeaders),
         fetchWithRetry('https://tindex.app/_data/boards/?lang=fa', 1, tindexHeaders),
       ]);
+      let daily1y: Array<{ date: string; value: number }> = [];
+      let allTime: Array<{ date: string; value: number }> = [];
       if (tTedRes.status === 'fulfilled' && tTedRes.value.ok) {
-        const parsedTed = parseTindexHistoryPayload(tTedRes.value.text);
-        if (parsedTed.length >= 10) {
-          tedPts = parsedTed;
-          usedBackup = true;
-        }
+        daily1y = parseTindexHistoryPayload(tTedRes.value.text);
+      }
+      if (tTedAllRes.status === 'fulfilled' && tTedAllRes.value.ok) {
+        allTime = parseTindexHistoryPayload(tTedAllRes.value.text);
+      }
+      const mergedTed = mergeDatedSeriesPoints(allTime, daily1y);
+      if (mergedTed.length >= 10) {
+        tedPts = mergedTed;
+        usedBackup = true;
       }
       if (ewPts.length < 5 && tEwRes.status === 'fulfilled' && tEwRes.value.ok) {
         const parsedEw = parseTindexHistoryPayload(tEwRes.value.text);
@@ -993,7 +1001,7 @@ export async function syncTsetmcHistoricalIndices(): Promise<number> {
         existingHistory: historyRows,
         fallbackFreeUsdRial: fallbackFreeUsd,
         fallbackCenterUsdRial: fallbackCenterUsd,
-        maxDays: 365,
+        maxDays: 1000,
       });
 
       if (builtRows.length > 0) {
@@ -1191,6 +1199,36 @@ export async function syncTsetmcLiveOverviewAndClientType(queueMetrics?: {
     const ewSeries = seriesList.find((s) => s.id === 'equal_weighted');
     if (ewSeries && equalWeightedIndex > 500_000) {
       db.upsertAssetSeries(mergeSeriesPoints(ewSeries, [{ date: today, value: Math.round(equalWeightedIndex) }]));
+    }
+
+    // Record today's real direct TSETMC daily trading value & retail flow into market_overview_history
+    if (dailyTradingValueRial > 0) {
+      const hist = db.getMarketHistory();
+      const existingToday = hist.find((h) => h.date === today);
+      const latestAny = hist[hist.length - 1];
+      const rates = db.getExchangeRates();
+      const freeUsdRial =
+        rates.find((r) => r.rateType === 'FREE_MARKET_USD')?.rateValueRial ||
+        latestAny?.freeUsdRial ||
+        2_900_900;
+      const centerUsdRial =
+        rates.find((r) => r.rateType === 'CENTER_REMITTANCE_USD')?.rateValueRial ||
+        latestAny?.centerUsdRial ||
+        2_043_655;
+      db.upsertMarketHistoryPoint({
+        date: today,
+        bourseCapRial: bourseCapRial || existingToday?.bourseCapRial || latestAny?.bourseCapRial || 0,
+        farabourseCapRial: farabourseCapRial || existingToday?.farabourseCapRial || latestAny?.farabourseCapRial || 0,
+        freeUsdRial,
+        centerUsdRial,
+        marketPE: capWeightedPE ?? existingToday?.marketPE ?? latestAny?.marketPE ?? 0,
+        exLossPE: exLossCapWeightedPE ?? existingToday?.exLossPE ?? latestAny?.exLossPE ?? 0,
+        tedpix: Math.round(tedpix || existingToday?.tedpix || latestAny?.tedpix || 0),
+        equalWeighted: Math.round(equalWeightedIndex || existingToday?.equalWeighted || latestAny?.equalWeighted || 0),
+        dailyValueRial: dailyTradingValueRial,
+        retailNetFlowRial: netRetailFlow,
+        dailyValueSource: 'TSETMC',
+      });
     }
 
     recordSourceHealth('tsetmc_overview', true, null, universe.length);

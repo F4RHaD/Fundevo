@@ -149,24 +149,63 @@ export function buildBootstrapPayload() {
     latestMkt?.equalWeighted ??
     2_932_998;
 
-  const dailyTradingValueRial =
+  const latestAuthenticFlowRow = [...marketHistory]
+    .reverse()
+    .find(
+      (h: {
+        date: string;
+        dailyValueRial?: number | null;
+        dailyValueSource?: string;
+      }) =>
+        h.dailyValueSource !== 'NONE' &&
+        h.dailyValueRial !== null &&
+        h.dailyValueRial !== undefined &&
+        h.dailyValueRial > 0
+    );
+
+  const dailyTradingValueRial: number | null =
     (liveMkt?.dailyTradingValueRial && liveMkt.dailyTradingValueRial > 0
       ? liveMkt.dailyTradingValueRial
       : null) ??
     (marketUniverse.length > 50
-      ? marketUniverse.reduce((s, x) => s + (x.dailyValueRial || 0), 0)
+      ? marketUniverse.reduce((s, x) => s + (x.dailyValueRial || 0), 0) || null
       : null) ??
-    latestMkt?.dailyValueRial ??
-    245_000_000_000_000;
+    latestAuthenticFlowRow?.dailyValueRial ??
+    null;
+
+  const recent30Cutoff = (() => {
+    const lastDt = marketHistory[marketHistory.length - 1]?.date;
+    const ms = lastDt ? new Date(`${lastDt.slice(0, 10)}T12:00:00Z`).getTime() : Date.now();
+    return new Date(ms - 30 * 86_400_000).toISOString().slice(0, 10);
+  })();
+  const valid30dFlows = marketHistory.filter(
+    (h: {
+      date: string;
+      dailyValueRial?: number | null;
+      dailyValueSource?: string;
+    }) =>
+      h.date >= recent30Cutoff &&
+      h.dailyValueSource !== 'NONE' &&
+      h.dailyValueRial !== null &&
+      h.dailyValueRial !== undefined &&
+      h.dailyValueRial > 0
+  );
+  const avg30dTradingValueRial: number | null =
+    valid30dFlows.length > 0
+      ? Math.round(
+          valid30dFlows.reduce((sum: number, h: { dailyValueRial: number }) => sum + h.dailyValueRial, 0) /
+            valid30dFlows.length
+        )
+      : null;
 
   const retailBuyValueRial = liveMkt?.retailBuyValueRial ?? 0;
   const retailSellValueRial = liveMkt?.retailSellValueRial ?? 0;
   const retailTradingValueRial =
     retailBuyValueRial > 0 || retailSellValueRial > 0
       ? Math.round((retailBuyValueRial + retailSellValueRial) / 2)
-      : Math.round(dailyTradingValueRial * 0.72);
+      : Math.round((dailyTradingValueRial ?? 0) * 0.72);
   const retailNetMoneyFlowRial =
-    liveMkt?.retailNetMoneyFlowRial ?? latestMkt?.retailNetFlowRial ?? 6_120_000_000_000;
+    liveMkt?.retailNetMoneyFlowRial ?? latestAuthenticFlowRow?.retailNetFlowRial ?? 0;
 
   return {
     settings,
@@ -179,7 +218,7 @@ export function buildBootstrapPayload() {
       dollarizedFreeUsd: computeDollarizedMarketCap(totalMarketCapRial, freeUsdRate),
       dollarizedCenterUsd: computeDollarizedMarketCap(totalMarketCapRial, centerUsdRate),
       dailyTradingValueRial,
-      avg30dTradingValueRial: 212_800_000_000_000,
+      avg30dTradingValueRial,
       listedCompaniesCount: marketUniverse.length > 50 ? marketUniverse.length : 773,
       activeSymbolsCount:
         marketUniverse.length > 50

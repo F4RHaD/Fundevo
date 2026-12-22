@@ -29,12 +29,11 @@ interface WidgetCardProps {
   onMoveDown?: () => void;
   onChangeSpan?: (span: DashboardWidgetSpan) => void;
   initialSettings?: Record<string, unknown>;
-  draggable?: boolean;
-  onDragStart?: React.DragEventHandler<HTMLDivElement>;
-  onDragOver?: React.DragEventHandler<HTMLDivElement>;
-  onDrop?: React.DragEventHandler<HTMLDivElement>;
-  onDragEnd?: React.DragEventHandler<HTMLDivElement>;
-  isDragOver?: boolean;
+  sortableRef?: React.Ref<HTMLDivElement>;
+  sortableStyle?: React.CSSProperties;
+  dragHandleProps?: React.HTMLAttributes<HTMLButtonElement>;
+  isDragging?: boolean;
+  isOverlay?: boolean;
   className?: string;
   bodyClassName?: string;
   children: React.ReactNode;
@@ -55,12 +54,11 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
   onMoveDown,
   onChangeSpan,
   initialSettings,
-  draggable = false,
-  onDragStart,
-  onDragOver,
-  onDrop,
-  onDragEnd,
-  isDragOver = false,
+  sortableRef,
+  sortableStyle,
+  dragHandleProps,
+  isDragging = false,
+  isOverlay = false,
   className = '',
   bodyClassName = '',
   children,
@@ -98,27 +96,32 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
 
   return (
     <div
-      draggable={onDashboard && draggable}
-      onDragStart={onDragStart}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
-      onDragEnd={onDragEnd}
-      className={`glass-panel rounded-2xl border p-5 transition-all ${
-        isDragOver
-          ? 'ring-2 ring-teal-500/80 border-teal-500 dark:ring-teal-400/80'
-          : ''
+      ref={sortableRef}
+      style={sortableStyle}
+      data-widget-id={widgetId}
+      className={`glass-panel rounded-2xl border p-5 ${
+        isOverlay
+          ? 'scale-[1.015] shadow-2xl ring-2 ring-teal-500/75 dark:ring-teal-400/75 cursor-grabbing select-none'
+          : isDragging
+          ? 'opacity-35 border-dashed border-teal-500/80 bg-teal-50/20 dark:border-teal-400/70 dark:bg-teal-950/20'
+          : 'transition-shadow duration-200 hover:shadow-md'
       } ${className}`}
     >
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200/70 pb-3 dark:border-slate-800">
         <div className="flex items-start gap-2 min-w-0">
           {onDashboard && (
-            <span
-              title="برای جابه‌جایی ویجت بکشید"
-              className="mt-0.5 cursor-grab rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 active:cursor-grabbing dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            <button
+              type="button"
+              {...dragHandleProps}
+              title="برای جابه‌جایی زنده ویجت بکشید"
+              aria-label={`جابه‌جایی ویجت ${displayTitle}`}
+              className={`mt-0.5 touch-none rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 ${
+                isOverlay ? 'cursor-grabbing text-teal-600 dark:text-teal-400' : 'cursor-grab active:cursor-grabbing'
+              }`}
             >
               <GripVertical className="h-4 w-4" />
-            </span>
+            </button>
           )}
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">

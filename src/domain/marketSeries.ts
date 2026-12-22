@@ -1,5 +1,5 @@
-import { rialToDisplayAmount } from './currency';
-import { formatJalaliDate } from './jalali';
+import { rialToDisplayAmount, toPersianDigits } from './currency';
+import { formatJalaliDate, getJalaliMonthName, toJalali } from './jalali';
 import type { AssetTimeSeries, CurrencyUnit, ExchangeRateRecord } from './types';
 
 export interface DatedValuePoint {
@@ -38,6 +38,8 @@ export interface FxChartRow {
   CENTER?: number;
 }
 
+export type MarketHistoryFlowSource = 'TSETMC' | 'SEED' | 'NONE';
+
 export interface MarketHistoryPoint {
   date: string;
   bourseCapRial: number;
@@ -48,8 +50,19 @@ export interface MarketHistoryPoint {
   exLossPE: number;
   tedpix: number;
   equalWeighted: number;
-  dailyValueRial: number;
-  retailNetFlowRial: number;
+  dailyValueRial: number | null;
+  retailNetFlowRial: number | null;
+  dailyValueSource?: MarketHistoryFlowSource;
+}
+
+export type ChartGranularity = 'DAILY' | 'MONTHLY';
+
+export interface AggregatedMarketHistoryPoint extends MarketHistoryPoint {
+  jalaliLabel: string;
+  jalaliTooltipLabel: string;
+  granularity: ChartGranularity;
+  daysCount: number;
+  flowDaysCount: number;
 }
 
 /**
@@ -350,6 +363,7 @@ export function buildMarketHistoryFromIndices(params: {
     const freeUsdRial = resolveUsd(pt.date);
     const centerRatio =
       fallbackFreeUsdRial > 0 ? Math.min(1.05, Math.max(0.35, freeUsdRial / fallbackFreeUsdRial)) : 1;
+    const keepPrevFlow = Boolean(prev && hasAuthenticFlowValue(prev));
     return {
       date: pt.date,
       bourseCapRial: Math.round(anchorBourseCap * ratio),
@@ -360,8 +374,183 @@ export function buildMarketHistoryFromIndices(params: {
       exLossPE: Number((anchorExPE * (0.85 + 0.15 * ratio)).toFixed(2)),
       tedpix: pt.value,
       equalWeighted: resolveEw(pt.date, ratio),
-      dailyValueRial: prev?.dailyValueRial ?? latestHist?.dailyValueRial ?? 220_000_000_000_000,
-      retailNetFlowRial: prev?.retailNetFlowRial ?? latestHist?.retailNetFlowRial ?? 0,
+      dailyValueRial: keepPrevFlow ? prev!.dailyValueRial : null,
+      retailNetFlowRial: keepPrevFlow ? prev!.retailNetFlowRial : null,
+      dailyValueSource: keepPrevFlow ? prev!.dailyValueSource ?? (prev!.date <= '2026-12-07' ? 'SEED' : 'TSETMC') : 'NONE',
+    };
+  });
+}
+
+/**
+ * Identifies previously fabricated flat 24.5 Hemmat trading-value rows copied onto dates after 2026-12-07.
+ */
+export function isFabricatedFlatFlowPoint(pt: {
+  date: string;
+  dailyValueRial?: number | null;
+  dailyValueSource?: MarketHistoryFlowSource;
+}): boolean {
+  if (pt.dailyValueSource === 'TSETMC') return false;
+  if (pt.dailyValueSource === 'NONE') return false;
+  if (pt.dailyValueRial === null || pt.dailyValueRial === undefined) return false;
+  return pt.date > '2026-12-07' && Math.abs(pt.dailyValueRial - 245_000_000_000_000) < 1000;
+}
+
+export function hasAuthenticFlowValue(pt: {
+  date: string;
+  dailyValueRial?: number | null;
+  dailyValueSource?: MarketHistoryFlowSource;
+}): boolean {
+  if (pt.dailyValueSource === 'NONE') return false;
+  if (pt.dailyValueRial === null || pt.dailyValueRial === undefined) return false;
+  if (!Number.isFinite(pt.dailyValueRial) || pt.dailyValueRial <= 0) return false;
+  if (isFabricatedFlatFlowPoint(pt)) return false;
+  return true;
+}
+
+/**
+ * Merges two dated value series (e.g. Tindex `range=all` + `range=1y`), keeping `preferred` values on overlapping dates.
+ */
+export function mergeDatedSeriesPoints(
+  base: DatedValuePoint[],
+  preferred: DatedValuePoint[]
+): DatedValuePoint[] {
+  const byDate = new Map<string, number>();
+  for (const p of base) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(p.date) && Number.isFinite(p.value) && p.value > 0) {
+      byDate.set(p.date, p.value);
+    }
+  }
+  for (const p of preferred) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(p.date) && Number.isFinite(p.value) && p.value > 0) {
+      byDate.set(p.date, p.value);
+    }
+  }
+  return Array.from(byDate.entries())
+    .map(([date, value]) => ({ date, value }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export function getGranularityForRange(range: '1W' | '1M' | '1Y' | '3Y' | '5Y' | '10Y'): ChartGranularity {
+  return range === '1W' || range === '1M' ? 'DAILY' : 'MONTHLY';
+}
+
+/**
+ * Filters and aggregates market history rows according to the chosen time range:
+ * - `1W`, `1M`: returns every available trading day (`DAILY`).
+ * - `1Y`, `3Y`, `5Y`, `10Y`: groups into Jalali calendar months (`MONTHLY`), using
+ *   End-of-Month (Close) for stock/index/cap/FX/P/E metrics and the arithmetic mean of
+ *   available authentic trading days for flow metrics (`dailyValueRial`, `retailNetFlowRial`).
+ */
+export function aggregateMarketHistoryByRange(
+  points: MarketHistoryPoint[],
+  range: '1W' | '1M' | '1Y' | '3Y' | '5Y' | '10Y'
+): AggregatedMarketHistoryPoint[] {
+  if (points.length === 0) return [];
+  const sorted = [...points].sort((a, b) => a.date.localeCompare(b.date));
+  const latestDateStr = sorted[sorted.length - 1].date;
+  const anchorMs = new Date(`${latestDateStr.slice(0, 10)}T12:00:00Z`).getTime();
+  if (!Number.isFinite(anchorMs)) return [];
+
+  const daysMap: Record<'1W' | '1M' | '1Y' | '3Y' | '5Y' | '10Y', number> = {
+    '1W': 7,
+    '1M': 30,
+    '1Y': 365,
+    '3Y': 365 * 3,
+    '5Y': 365 * 5,
+    '10Y': 365 * 10,
+  };
+  const cutoffIso = new Date(anchorMs - daysMap[range] * 86_400_000).toISOString().slice(0, 10);
+  const filtered = sorted.filter((pt) => pt.date >= cutoffIso);
+  const ranged = filtered.length >= 2 || sorted.length <= 2 ? (filtered.length > 0 ? filtered : sorted) : sorted.slice(-Math.min(sorted.length, 5));
+
+  const granularity = getGranularityForRange(range);
+
+  if (granularity === 'DAILY') {
+    return ranged.map((pt) => {
+      const { jy, jm, jd } = toJalali(pt.date);
+      const shortDate = toPersianDigits(`${String(jm).padStart(2, '0')}/${String(jd).padStart(2, '0')}`);
+      const fullDate = formatJalaliDate(pt.date);
+      const validFlow = hasAuthenticFlowValue(pt);
+      return {
+        ...pt,
+        dailyValueRial: validFlow ? pt.dailyValueRial : null,
+        retailNetFlowRial: validFlow ? pt.retailNetFlowRial : null,
+        dailyValueSource: validFlow ? pt.dailyValueSource ?? (pt.date <= '2026-12-07' ? 'SEED' : 'TSETMC') : 'NONE',
+        jalaliLabel: shortDate,
+        jalaliTooltipLabel: `${fullDate} (${toPersianDigits(jd)} ${getJalaliMonthName(jm)} ${toPersianDigits(jy)})`,
+        granularity: 'DAILY',
+        daysCount: 1,
+        flowDaysCount: validFlow ? 1 : 0,
+      };
+    });
+  }
+
+  // Monthly Jalali bucket aggregation
+  const buckets = new Map<
+    string,
+    {
+      jy: number;
+      jm: number;
+      items: MarketHistoryPoint[];
+    }
+  >();
+
+  for (const pt of ranged) {
+    const { jy, jm } = toJalali(pt.date);
+    const key = `${jy}-${String(jm).padStart(2, '0')}`;
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.items.push(pt);
+    } else {
+      buckets.set(key, { jy, jm, items: [pt] });
+    }
+  }
+
+  const orderedBuckets = Array.from(buckets.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+
+  return orderedBuckets.map(([, bucket]) => {
+    const { jy, jm, items } = bucket;
+    const last = items[items.length - 1];
+    const validFlowItems = items.filter((pt) => hasAuthenticFlowValue(pt));
+    const flowDaysCount = validFlowItems.length;
+
+    const avgDailyValueRial =
+      flowDaysCount > 0
+        ? Math.round(
+            validFlowItems.reduce((sum, pt) => sum + (pt.dailyValueRial ?? 0), 0) / flowDaysCount
+          )
+        : null;
+
+    const validRetailItems = validFlowItems.filter(
+      (pt) => pt.retailNetFlowRial !== null && pt.retailNetFlowRial !== undefined && Number.isFinite(pt.retailNetFlowRial)
+    );
+    const avgRetailFlowRial =
+      validRetailItems.length > 0
+        ? Math.round(
+            validRetailItems.reduce((sum, pt) => sum + (pt.retailNetFlowRial ?? 0), 0) /
+              validRetailItems.length
+          )
+        : null;
+
+    const hasTsetmc = validFlowItems.some((pt) => pt.dailyValueSource === 'TSETMC');
+    const shortMonth = toPersianDigits(`${jy}/${String(jm).padStart(2, '0')}`);
+    const monthName = getJalaliMonthName(jm);
+    const tooltipLabel =
+      items.length > 1
+        ? `${monthName} ${toPersianDigits(jy)} (${toPersianDigits(items.length)} روز معاملاتی)`
+        : `${monthName} ${toPersianDigits(jy)}`;
+
+    return {
+      ...last,
+      dailyValueRial: avgDailyValueRial,
+      retailNetFlowRial: avgRetailFlowRial,
+      dailyValueSource:
+        flowDaysCount === 0 ? 'NONE' : hasTsetmc ? 'TSETMC' : 'SEED',
+      jalaliLabel: shortMonth,
+      jalaliTooltipLabel: tooltipLabel,
+      granularity: 'MONTHLY',
+      daysCount: items.length,
+      flowDaysCount,
     };
   });
 }

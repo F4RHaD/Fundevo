@@ -1,5 +1,23 @@
 import React, { useMemo, useState } from 'react';
 import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import {
   Area,
   AreaChart,
   Bar,
@@ -19,9 +37,11 @@ import {
   ZAxis,
 } from 'recharts';
 import {
+  AlertTriangle,
   ArrowUpLeft,
   Calculator,
   ExternalLink,
+  GripVertical,
   LayoutGrid,
   Pin,
   PinOff,
@@ -48,12 +68,15 @@ import { formatJalaliDate, formatJalaliDateTime } from '../domain/jalali';
 import { computeGoldMacroGauge, simulateFxIndustrySensitivity } from '../domain/macroAndFx';
 import type { DashboardWidgetConfig } from '../domain/types';
 import { computeSensitivityMatrix } from '../domain/valuation';
-import { mergeFxHistorySeries } from '../domain/marketSeries';
+import {
+  aggregateMarketHistoryByRange,
+  getGranularityForRange,
+  mergeFxHistorySeries,
+} from '../domain/marketSeries';
 import {
   WIDGET_CATALOG,
   type MarketChartTimeRange,
   type WidgetDefinition,
-  filterMarketHistoryByRange,
   getWidgetDefinition,
   resolveDashboardWidgets,
 } from '../domain/widgets';
@@ -64,6 +87,7 @@ interface DashTooltipItem {
   name?: string;
   color?: string;
   value?: number;
+  payload?: { jalaliTooltipLabel?: string };
 }
 
 const DashGlassTooltip: React.FC<{
@@ -73,14 +97,15 @@ const DashGlassTooltip: React.FC<{
   valueFormatter: (val: number, name: string) => [string, string];
 }> = ({ active, payload, label, valueFormatter }) => {
   if (!active || !payload || payload.length === 0) return null;
+  const displayLabel = payload[0]?.payload?.jalaliTooltipLabel ?? (label !== undefined ? String(label) : '');
   return (
     <div
       dir="rtl"
-      className="glass-tooltip pointer-events-none min-w-[180px] rounded-xl px-3 py-2 text-[11px] text-slate-800 dark:text-slate-100"
+      className="glass-tooltip pointer-events-none min-w-[190px] rounded-xl px-3 py-2 text-[11px] text-slate-800 dark:text-slate-100"
     >
-      {label !== undefined && label !== '' && (
+      {displayLabel !== '' && (
         <div className="mb-1 border-b border-slate-200/70 pb-1 font-bold text-slate-900 dark:border-slate-700/70 dark:text-slate-50">
-          {toPersianDigits(String(label))}
+          {toPersianDigits(displayLabel)}
         </div>
       )}
       <div className="space-y-1">
@@ -106,6 +131,38 @@ const DashGlassTooltip: React.FC<{
         })}
       </div>
     </div>
+  );
+};
+
+interface SortableWidgetInjectedProps {
+  sortableRef: React.Ref<HTMLDivElement>;
+  sortableStyle: React.CSSProperties;
+  dragHandleProps: React.HTMLAttributes<HTMLButtonElement>;
+  isDragging: boolean;
+}
+
+const SortableWidgetSlot: React.FC<{
+  id: string;
+  children: (injected: SortableWidgetInjectedProps) => React.ReactNode;
+}> = ({ id, children }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  const sortableStyle: React.CSSProperties = {
+    transform: CSS.Translate.toString(transform),
+    transition: transition || 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+    zIndex: isDragging ? 20 : undefined,
+  };
+  return (
+    <>
+      {children({
+        sortableRef: setNodeRef,
+        sortableStyle,
+        dragHandleProps: {
+          ...attributes,
+          ...listeners,
+        } as React.HTMLAttributes<HTMLButtonElement>,
+        isDragging,
+      })}
+    </>
   );
 };
 
@@ -136,8 +193,12 @@ export const DashboardPage: React.FC = () => {
 
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalogCategory, setCatalogCategory] = useState<'ALL' | WidgetDefinition['category']>('ALL');
-  const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
-  const [dragOverWidgetId, setDragOverWidgetId] = useState<string | null>(null);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
 
   const marketHistory = data?.marketHistory ?? [];
   const analyzedCompanies = data?.analyzedCompanies ?? [];
@@ -150,27 +211,56 @@ export const DashboardPage: React.FC = () => {
     [data?.settings.dashboardWidgets]
   );
 
+  const widgetIds = useMemo(() => resolvedWidgets.map((w) => w.id), [resolvedWidgets]);
+  const activeDragWidget = activeDragId
+    ? resolvedWidgets.find((w) => w.id === activeDragId) ?? null
+    : null;
+  const activeDragDef = activeDragWidget ? getWidgetDefinition(activeDragWidget.id) : undefined;
+
+  const handleDragStart = (event: DragStartEvent) => {
+    setActiveDragId(String(event.active.id));
+  };
+
+  const handleDragEnd = async (event: DragEndEvent) => {
+    const { active, over } = event;
+    setActiveDragId(null);
+    if (!over || active.id === over.id) return;
+    await reorderDashboardWidgets(String(active.id), String(over.id));
+  };
+
+  const handleDragCancel = () => {
+    setActiveDragId(null);
+  };
+
   const historyWidget = resolvedWidgets.find((w) => w.id === 'dash-market-history');
   const chartMetric = (historyWidget?.settings?.metric as ChartMetric) || 'MARKET_CAP_USD';
   const timeRange = (historyWidget?.settings?.timeRange as MarketChartTimeRange) || '1Y';
   const usdBasis = (historyWidget?.settings?.usdBasis as 'FREE' | 'CENTER') || 'FREE';
+  const chartGranularity = getGranularityForRange(timeRange);
 
   const filteredHistory = useMemo(() => {
-    const ranged = filterMarketHistoryByRange(marketHistory, timeRange);
-    return ranged.map((pt) => {
+    const aggregated = aggregateMarketHistoryByRange(marketHistory, timeRange);
+    return aggregated.map((pt) => {
       const totalCapRial = pt.bourseCapRial + pt.farabourseCapRial;
       const usdRate = usdBasis === 'FREE' ? pt.freeUsdRial : pt.centerUsdRial;
       const usdCapBillions = (computeDollarizedMarketCap(totalCapRial, usdRate) ?? 0) / 1e9;
+      const hasFlow = pt.dailyValueRial !== null && pt.dailyValueRial > 0;
       return {
         ...pt,
-        jalaliLabel: formatJalaliDate(pt.date),
         totalCapHemmat: Number(rialToHemmat(totalCapRial).toFixed(1)),
         usdCapBillions: Number(usdCapBillions.toFixed(1)),
-        dailyValHemmat: Number(rialToHemmat(pt.dailyValueRial).toFixed(2)),
-        retailFlowHemmat: Number(rialToHemmat(pt.retailNetFlowRial).toFixed(2)),
+        dailyValHemmat: hasFlow ? Number(rialToHemmat(pt.dailyValueRial!).toFixed(2)) : null,
+        retailFlowHemmat:
+          pt.retailNetFlowRial !== null ? Number(rialToHemmat(pt.retailNetFlowRial).toFixed(2)) : null,
       };
     });
   }, [marketHistory, timeRange, usdBasis]);
+
+  const validTradingFlowRows = useMemo(
+    () => filteredHistory.filter((pt) => pt.dailyValHemmat !== null && pt.dailyValHemmat > 0),
+    [filteredHistory]
+  );
+  const missingFlowBucketsCount = filteredHistory.length - validTradingFlowRows.length;
 
   const topOpportunities = useMemo(() => {
     const base =
@@ -282,7 +372,7 @@ export const DashboardPage: React.FC = () => {
       ? WIDGET_CATALOG
       : WIDGET_CATALOG.filter((w) => w.category === catalogCategory);
 
-  const renderWidget = (w: DashboardWidgetConfig, idx: number) => {
+  const renderWidget = (w: DashboardWidgetConfig, idx: number, injected: SortableWidgetInjectedProps) => {
     const colSpanClass =
       w.span === 1 ? 'lg:col-span-4' : w.span === 2 ? 'lg:col-span-6' : 'lg:col-span-12';
 
@@ -295,25 +385,10 @@ export const DashboardPage: React.FC = () => {
       onMoveUp: () => moveDashboardWidget(w.id, 'UP'),
       onMoveDown: () => moveDashboardWidget(w.id, 'DOWN'),
       onChangeSpan: (s: 1 | 2 | 3) => updateDashboardWidgetSpan(w.id, s),
-      draggable: true,
-      isDragOver: dragOverWidgetId === w.id && draggedWidgetId !== w.id,
-      onDragStart: () => setDraggedWidgetId(w.id),
-      onDragOver: (e: React.DragEvent<HTMLDivElement>) => {
-        e.preventDefault();
-        if (dragOverWidgetId !== w.id) setDragOverWidgetId(w.id);
-      },
-      onDrop: async (e: React.DragEvent<HTMLDivElement>) => {
-        e.preventDefault();
-        if (draggedWidgetId && draggedWidgetId !== w.id) {
-          await reorderDashboardWidgets(draggedWidgetId, w.id);
-        }
-        setDraggedWidgetId(null);
-        setDragOverWidgetId(null);
-      },
-      onDragEnd: () => {
-        setDraggedWidgetId(null);
-        setDragOverWidgetId(null);
-      },
+      sortableRef: injected.sortableRef,
+      sortableStyle: injected.sortableStyle,
+      dragHandleProps: injected.dragHandleProps,
+      isDragging: injected.isDragging,
       className: colSpanClass,
     };
 
@@ -404,11 +479,16 @@ export const DashboardPage: React.FC = () => {
                   ارزش معاملات روزانه و میانگین ۳۰ روزه
                 </div>
                 <div className="mt-2 whitespace-nowrap font-mono-num text-xl font-bold text-slate-900 dark:text-slate-50">
-                  {formatMoney(marketOverview.dailyTradingValueRial, unit, { compact: true })}
+                  {marketOverview.dailyTradingValueRial !== null
+                    ? formatMoney(marketOverview.dailyTradingValueRial, unit, { compact: true })
+                    : 'ناموجود'}
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                   <span>
-                    میانگین ۳۰ روزه: {formatMoney(marketOverview.avg30dTradingValueRial, unit, { compact: true, includeUnit: false })}
+                    میانگین ۳۰ روزه:{' '}
+                    {marketOverview.avg30dTradingValueRial !== null
+                      ? formatMoney(marketOverview.avg30dTradingValueRial, unit, { compact: true, includeUnit: false })
+                      : 'ناموجود'}
                   </span>
                   <span>·</span>
                   <span>{formatNumber(marketOverview.activeSymbolsCount, 0)} نماد فعال</span>
@@ -603,7 +683,9 @@ export const DashboardPage: React.FC = () => {
                 <div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">ارزش معاملات کل</div>
                   <div className="mt-1 whitespace-nowrap font-mono-num text-base font-bold text-slate-900 dark:text-slate-100">
-                    {formatMoney(marketOverview.dailyTradingValueRial, unit, { compact: true })}
+                    {marketOverview.dailyTradingValueRial !== null
+                      ? formatMoney(marketOverview.dailyTradingValueRial, unit, { compact: true })
+                      : 'ناموجود'}
                   </div>
                   <div className="mt-0.5 whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400">
                     خرید حقیقی:{' '}
@@ -725,18 +807,35 @@ export const DashboardPage: React.FC = () => {
         );
       }
 
-      case 'dash-market-history':
+      case 'dash-market-history': {
+        const isDaily = chartGranularity === 'DAILY';
+        const xInterval =
+          timeRange === '1W' || (timeRange === '1Y' && filteredHistory.length <= 14)
+            ? 0
+            : 'preserveStartEnd';
+        const xMinTickGap = timeRange === '1W' ? 4 : isDaily ? 14 : 18;
+        const granularityText = isDaily
+          ? `نمای روزانه (${toPersianDigits(filteredHistory.length)} روز معاملاتی)`
+          : `نمای ماهانه (${toPersianDigits(filteredHistory.length)} ماه · ${
+              chartMetric === 'TRADING_FLOW' ? 'میانگین روزانه هر ماه' : 'مقدار پایان ماه'
+            })`;
+
         return (
           <WidgetCard
             key={w.id}
             {...commonProps}
-            subtitle={
-              chartMetric === 'MARKET_CAP_USD'
-                ? `مبنای نرخ ارز محاسبه ارزش دلاری: ${usdBasis === 'FREE' ? 'دلار آزاد' : 'حواله مرکز مبادله'}`
-                : chartMetric === 'MARKET_CAP_LOCAL' || chartMetric === 'TRADING_FLOW'
-                ? '۱ همت = ۱٬۰۰۰ میلیارد تومان (۱۰^۱۳ ریال)'
-                : `واحد نمایش مبالغ: ${unitLabelFa(unit)}`
+            badge={
+              <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                {isDaily ? 'روزانه' : 'ماهانه'}
+              </span>
             }
+            subtitle={`${granularityText} · ${
+              chartMetric === 'MARKET_CAP_USD'
+                ? `مبنا: ${usdBasis === 'FREE' ? 'دلار آزاد' : 'حواله مرکز مبادله'}`
+                : chartMetric === 'MARKET_CAP_LOCAL' || chartMetric === 'TRADING_FLOW'
+                ? '۱ همت = ۱٬۰۰۰ میلیارد تومان'
+                : `واحد: ${unitLabelFa(unit)}`
+            }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
               <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80">
@@ -820,98 +919,131 @@ export const DashboardPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="h-72 w-full" dir="ltr">
-              <ResponsiveContainer width="100%" height="100%">
-                {chartMetric === 'MARKET_CAP_USD' ? (
-                  <AreaChart data={filteredHistory}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${toPersianDigits(v)}B$`} />
-                    <Tooltip
-                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                      content={
-                        <DashGlassTooltip
-                          valueFormatter={(value) => [`${formatNumber(value, 1)} میلیارد دلار`, 'ارزش دلاری بازار']}
-                        />
-                      }
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="usdCapBillions"
-                      name="ارزش دلاری بازار"
-                      stroke="#0f766e"
-                      fill="#0f766e"
-                      fillOpacity={0.14}
-                      strokeWidth={2}
-                      isAnimationActive={false}
-                    />
-                  </AreaChart>
-                ) : chartMetric === 'MARKET_CAP_LOCAL' ? (
-                  <AreaChart data={filteredHistory}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
-                    <Tooltip
-                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                      content={
-                        <DashGlassTooltip
-                          valueFormatter={(value) => [`${formatNumber(value, 1)} همت`, 'ارزش کل بازار']}
-                        />
-                      }
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="totalCapHemmat"
-                      name="ارزش کل بازار"
-                      stroke="#0284c7"
-                      fill="#0284c7"
-                      fillOpacity={0.14}
-                      strokeWidth={2}
-                      isAnimationActive={false}
-                    />
-                  </AreaChart>
-                ) : chartMetric === 'MARKET_PE' ? (
-                  <LineChart data={filteredHistory}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
-                    <Tooltip
-                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                      content={<DashGlassTooltip valueFormatter={(val, name) => [formatNumber(val, 2), name]} />}
-                    />
-                    <Line type="monotone" dataKey="marketPE" name="P/E کل بازار" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 3 }} isAnimationActive={false} />
-                    <Line type="monotone" dataKey="exLossPE" name="P/E بدون زیان‌ده" stroke="#d97706" strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
-                  </LineChart>
-                ) : chartMetric === 'INDICES' ? (
-                  <LineChart data={filteredHistory}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(Number(v), 0)} />
-                    <Tooltip
-                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                      content={<DashGlassTooltip valueFormatter={(val, name) => [formatNumber(val, 0), name]} />}
-                    />
-                    <Line type="monotone" dataKey="tedpix" name="شاخص کل" stroke="#0f766e" strokeWidth={2.5} isAnimationActive={false} />
-                    <Line type="monotone" dataKey="equalWeighted" name="هم‌وزن" stroke="#6366f1" strokeWidth={2} isAnimationActive={false} />
-                  </LineChart>
-                ) : (
-                  <BarChart data={filteredHistory}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
-                    <Tooltip
-                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                      content={
-                        <DashGlassTooltip valueFormatter={(val, name) => [`${formatNumber(val, 2)} همت`, name]} />
-                      }
-                    />
-                    <Bar dataKey="dailyValHemmat" name="ارزش معاملات (همت)" fill="#0f766e" radius={[4, 4, 0, 0]} isAnimationActive={false} />
-                  </BarChart>
-                )}
-              </ResponsiveContainer>
-            </div>
+            {chartMetric === 'TRADING_FLOW' && missingFlowBucketsCount > 0 && validTradingFlowRows.length > 0 && (
+              <div className="mb-2.5 flex items-center gap-2 rounded-xl border border-amber-300/70 bg-amber-50/75 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  تاریخچه روزانه ارزش معاملات فقط از اتصال مستقیم TSETMC ثبت می‌شود؛{' '}
+                  {toPersianDigits(missingFlowBucketsCount)} {isDaily ? 'روز' : 'ماه'} فاقد داده واقعی در این بازه نمایش داده نشده است.
+                </span>
+              </div>
+            )}
+
+            {chartMetric === 'TRADING_FLOW' && validTradingFlowRows.length === 0 ? (
+              <div className="flex h-72 flex-col items-center justify-center rounded-xl border border-dashed border-amber-300/80 bg-amber-50/40 p-6 text-center dark:border-amber-800/70 dark:bg-amber-950/20">
+                <AlertTriangle className="h-7 w-7 text-amber-600 dark:text-amber-400" />
+                <div className="mt-2 text-sm font-bold text-slate-800 dark:text-slate-100">
+                  داده واقعی ارزش معاملات در این بازه در دسترس نیست
+                </div>
+                <p className="mt-1 max-w-md text-xs leading-5 text-slate-600 dark:text-slate-300">
+                  منابع پشتیبان شاخص (Tindex) تاریخچه ارزش معاملات روزانه را ارائه نمی‌دهند. برای جلوگیری از نمایش عدد تکراری و غیردقیق، مقادیر تخمینی حذف شده‌اند و پس از اتصال مستقیم به TSETMC به‌صورت خودکار ثبت می‌شوند.
+                </p>
+              </div>
+            ) : (
+              <div className="h-72 w-full" dir="ltr">
+                <ResponsiveContainer width="100%" height="100%">
+                  {chartMetric === 'MARKET_CAP_USD' ? (
+                    <AreaChart data={filteredHistory} margin={{ top: 8, right: 24, left: 4, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                      <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
+                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${toPersianDigits(v)}B$`} />
+                      <Tooltip
+                        wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                        content={
+                          <DashGlassTooltip
+                            valueFormatter={(value) => [`${formatNumber(value, 1)} میلیارد دلار`, 'ارزش دلاری بازار']}
+                          />
+                        }
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="usdCapBillions"
+                        name="ارزش دلاری بازار"
+                        stroke="#0f766e"
+                        fill="#0f766e"
+                        fillOpacity={0.14}
+                        strokeWidth={2}
+                        dot={isDaily && filteredHistory.length <= 32 ? { r: 2.5 } : false}
+                        isAnimationActive={false}
+                      />
+                    </AreaChart>
+                  ) : chartMetric === 'MARKET_CAP_LOCAL' ? (
+                    <AreaChart data={filteredHistory} margin={{ top: 8, right: 24, left: 4, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                      <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
+                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                      <Tooltip
+                        wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                        content={
+                          <DashGlassTooltip
+                            valueFormatter={(value) => [`${formatNumber(value, 1)} همت`, 'ارزش کل بازار']}
+                          />
+                        }
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="totalCapHemmat"
+                        name="ارزش کل بازار"
+                        stroke="#0284c7"
+                        fill="#0284c7"
+                        fillOpacity={0.14}
+                        strokeWidth={2}
+                        dot={isDaily && filteredHistory.length <= 32 ? { r: 2.5 } : false}
+                        isAnimationActive={false}
+                      />
+                    </AreaChart>
+                  ) : chartMetric === 'MARKET_PE' ? (
+                    <LineChart data={filteredHistory} margin={{ top: 8, right: 24, left: 4, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                      <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
+                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                      <Tooltip
+                        wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                        content={<DashGlassTooltip valueFormatter={(val, name) => [formatNumber(val, 2), name]} />}
+                      />
+                      <Line type="monotone" dataKey="marketPE" name="P/E کل بازار" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 2.5 }} isAnimationActive={false} />
+                      <Line type="monotone" dataKey="exLossPE" name="P/E بدون زیان‌ده" stroke="#d97706" strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
+                    </LineChart>
+                  ) : chartMetric === 'INDICES' ? (
+                    <LineChart data={filteredHistory} margin={{ top: 8, right: 24, left: 4, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                      <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
+                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(Number(v), 0)} />
+                      <Tooltip
+                        wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                        content={<DashGlassTooltip valueFormatter={(val, name) => [formatNumber(val, 0), name]} />}
+                      />
+                      <Line type="monotone" dataKey="tedpix" name="شاخص کل" stroke="#0f766e" strokeWidth={2.5} dot={isDaily && filteredHistory.length <= 20 ? { r: 2.5 } : false} isAnimationActive={false} />
+                      <Line type="monotone" dataKey="equalWeighted" name="هم‌وزن" stroke="#6366f1" strokeWidth={2} dot={isDaily && filteredHistory.length <= 20 ? { r: 2 } : false} isAnimationActive={false} />
+                    </LineChart>
+                  ) : (
+                    <BarChart data={validTradingFlowRows} margin={{ top: 8, right: 24, left: 4, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                      <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={validTradingFlowRows.length <= 14 ? 0 : 'preserveStartEnd'} minTickGap={xMinTickGap} />
+                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                      <Tooltip
+                        wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                        content={
+                          <DashGlassTooltip
+                            valueFormatter={(val, name) => [`${formatNumber(val, 2)} همت`, name]}
+                          />
+                        }
+                      />
+                      <Bar
+                        dataKey="dailyValHemmat"
+                        name={isDaily ? 'ارزش معاملات روز (همت)' : 'میانگین روزانه معاملات ماه (همت)'}
+                        fill="#0f766e"
+                        radius={[4, 4, 0, 0]}
+                        isAnimationActive={false}
+                      />
+                    </BarChart>
+                  )}
+                </ResponsiveContainer>
+              </div>
+            )}
           </WidgetCard>
         );
+      }
 
       case 'dash-watchlist-opportunities':
         return (
@@ -1748,9 +1880,59 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {resolvedWidgets.map((w, idx) => renderWidget(w, idx))}
-        </div>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={handleDragStart}
+          onDragEnd={handleDragEnd}
+          onDragCancel={handleDragCancel}
+        >
+          <SortableContext items={widgetIds} strategy={rectSortingStrategy}>
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              {resolvedWidgets.map((w, idx) => (
+                <SortableWidgetSlot key={w.id} id={w.id}>
+                  {(injected) => renderWidget(w, idx, injected)}
+                </SortableWidgetSlot>
+              ))}
+            </div>
+          </SortableContext>
+
+          <DragOverlay
+            adjustScale={false}
+            dropAnimation={{
+              duration: 240,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
+            {activeDragWidget && activeDragDef ? (
+              <div
+                dir="rtl"
+                className="glass-popover w-80 max-w-[calc(100vw-2rem)] rounded-2xl border-2 border-teal-500/80 bg-white/95 p-4 shadow-2xl ring-4 ring-teal-500/15 dark:border-teal-400/80 dark:bg-slate-900/95 cursor-grabbing select-none"
+              >
+                <div className="flex items-center gap-2.5">
+                  <GripVertical className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {activeDragDef.titleFa}
+                      </span>
+                      <span className="shrink-0 rounded-md bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
+                        {activeDragWidget.span === 1
+                          ? 'کوچک (۱×)'
+                          : activeDragWidget.span === 2
+                          ? 'متوسط (۲×)'
+                          : 'تمام‌عرض'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      {activeDragDef.descriptionFa}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </DragOverlay>
+        </DndContext>
       )}
 
       {/* Widget Catalog Modal */}

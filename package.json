@@ -1,7 +1,7 @@
 {
   "name": "fundevo",
   "private": true,
-  "version": "1.3.1",
+  "version": "1.3.2",
   "author": "Fundevo <dev@fundevo.local>",
   "description": "نرم‌افزار دسکتاپ تحلیل بنیادی، ارزش‌گذاری ذاتی و سرمایه‌گذاری ارزش‌محور بورس ایران",
   "type": "module",
@@ -21,6 +21,9 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/jalaali-js": "^1.2.0",
