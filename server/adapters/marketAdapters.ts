@@ -13,6 +13,13 @@ import {
   normalizeFaText as normalizeFaShared,
   reconcileCompanyWithMarketTick,
 } from '../../src/domain/widgets';
+import {
+  buildMarketHistoryFromIndices,
+  extractTablooItems,
+  parseTindexBoards,
+  parseTindexHistoryPayload,
+  type TablooLatestPayload,
+} from '../../src/domain/marketSeries';
 import { db, DEFAULT_SOURCE_HEALTH, type LiveMarketSnapshot } from '../db';
 import { proxyFetchText } from './httpClient';
 
@@ -81,25 +88,6 @@ const TSETMC_HEADERS = {
 
 let cachedSectorData: { fetchedAt: number; map: Map<string, string> } | null = null;
 
-interface TablooLatestItem {
-  symbol: string;
-  price: number;
-  currency?: string;
-  updated_at?: string;
-}
-
-interface TablooLatestPayload {
-  data?: {
-    generated_at?: string;
-    generated_at_jalali?: string;
-    categories?: {
-      currency?: TablooLatestItem[];
-      coin?: TablooLatestItem[];
-      gold?: TablooLatestItem[];
-    };
-  };
-}
-
 interface TablooHistoryPayload {
   data?: {
     symbol?: string;
@@ -148,12 +136,12 @@ async function fetchTablooOrIranMarketJson(relativePath: string): Promise<{
 }> {
   const sources = [
     {
-      name: 'Tabloo (GitHub)',
-      url: `https://raw.githubusercontent.com/hidevs/tabloo/main/data/${relativePath}`,
-    },
-    {
       name: 'Iran-Market (GitHub)',
       url: `https://raw.githubusercontent.com/iran-market/iran-market.github.io/main/data/${relativePath}`,
+    },
+    {
+      name: 'Tabloo (GitHub)',
+      url: `https://raw.githubusercontent.com/hidevs/tabloo/main/data/${relativePath}`,
     },
   ];
   for (const src of sources) {
@@ -166,7 +154,7 @@ async function fetchTablooOrIranMarketJson(relativePath: string): Promise<{
       // Try next backup source
     }
   }
-  return { ok: false, source: 'Tabloo / Iran-Market', url: sources[0].url, text: '' };
+  return { ok: false, source: 'Iran-Market / Tabloo', url: sources[0].url, text: '' };
 }
 
 function parseTablooHistoryToRial(rawText: string): { date: string; value: number }[] {
@@ -206,14 +194,9 @@ export async function syncExchangeRateAdapters(): Promise<{
     if (res.ok) {
       db.storeRawPayload(res.source, res.url, res.text);
       const payload = JSON.parse(res.text) as TablooLatestPayload;
-      const cats = payload.data?.categories;
-      const allItems = [
-        ...(cats?.currency ?? []),
-        ...(cats?.gold ?? []),
-        ...(cats?.coin ?? []),
-      ];
+      const { items: allItems, generatedAt } = extractTablooItems(payload);
       const findItem = (sym: string) => allItems.find((i) => i.symbol === sym);
-      const observedAt = payload.data?.generated_at || new Date().toISOString();
+      const observedAt = generatedAt || new Date().toISOString();
       const observedDay = observedAt.slice(0, 10);
 
       const usdFree = findItem('USD_IRR_FREE');
@@ -288,26 +271,57 @@ export async function syncExchangeRateAdapters(): Promise<{
         }
       }
 
-      // Stale-guarded ICE fallback ONLY if newer than current DB ICE rate
-      const iceFallback = findItem('ICE_TRANSFER_USD_SELL');
-      if (iceFallback && iceFallback.updated_at && currentCenter) {
-        const fallbackRial = toRialFromItem(iceFallback.price, iceFallback.currency);
-        if (
-          fallbackRial > 1_000_000 &&
-          new Date(iceFallback.updated_at).getTime() > new Date(currentCenter.observedAt).getTime() + 3600_000
-        ) {
+      // Stale-guarded ICE fallback (items live under categories.other and inherit generated_at)
+      const iceSellFallback = findItem('ICE_TRANSFER_USD_SELL');
+      if (iceSellFallback) {
+        const fallbackObs = iceSellFallback.updated_at || observedAt;
+        const fallbackRial = toRialFromItem(iceSellFallback.price, iceSellFallback.currency);
+        const isNewerThanCurrent =
+          !currentCenter ||
+          new Date(fallbackObs).getTime() > new Date(currentCenter.observedAt).getTime() + 3600_000 ||
+          Math.abs(currentCenter.rateValueRial - fallbackRial) >= 100;
+        if (fallbackRial > 1_000_000 && isNewerThanCurrent) {
           const rec: ExchangeRateRecord = {
-            id: `fx-ice-tabloo-${Date.now()}`,
+            id: `fx-ice-sell-bak-${Date.now()}`,
             currency: 'USD',
             rateType: 'CENTER_REMITTANCE_USD',
             rateValueRial: fallbackRial,
             unit: 'RIAL',
             source: `${res.source} (ICE پشتیبان)`,
-            observedAt: iceFallback.updated_at,
+            observedAt: fallbackObs,
             retrievedAt: new Date().toISOString(),
             isManual: false,
             isVerified: true,
             dataStatus: 'VALID',
+            notes: 'نرخ حواله فروش مرکز مبادله دریافت‌شده از آینه برخط',
+          };
+          db.insertExchangeRate(rec);
+          addedRates.push(rec);
+        }
+      }
+      const iceBuyFallback = findItem('ICE_TRANSFER_USD_BUY');
+      const currentCash = currentRates.find((r) => r.rateType === 'CENTER_CASH_USD');
+      if (iceBuyFallback) {
+        const fallbackObs = iceBuyFallback.updated_at || observedAt;
+        const fallbackRial = toRialFromItem(iceBuyFallback.price, iceBuyFallback.currency);
+        const isNewerThanCurrent =
+          !currentCash ||
+          new Date(fallbackObs).getTime() > new Date(currentCash.observedAt).getTime() + 3600_000 ||
+          Math.abs(currentCash.rateValueRial - fallbackRial) >= 100;
+        if (fallbackRial > 1_000_000 && isNewerThanCurrent) {
+          const rec: ExchangeRateRecord = {
+            id: `fx-ice-buy-bak-${Date.now() + 1}`,
+            currency: 'USD',
+            rateType: 'CENTER_CASH_USD',
+            rateValueRial: fallbackRial,
+            unit: 'RIAL',
+            source: `${res.source} (ICE پشتیبان)`,
+            observedAt: fallbackObs,
+            retrievedAt: new Date().toISOString(),
+            isManual: false,
+            isVerified: true,
+            dataStatus: 'VALID',
+            notes: 'نرخ خرید مرکز مبادله دریافت‌شده از آینه برخط',
           };
           db.insertExchangeRate(rec);
           addedRates.push(rec);
@@ -625,26 +639,17 @@ export async function syncAssetBenchmarks(): Promise<{
       Origin: 'https://tindex.app',
     });
     if (res.ok && res.text.trim().startsWith('{')) {
-      const json = JSON.parse(res.text) as {
-        success?: boolean;
-        data?: {
-          updated_at?: string;
-          boards?: Array<{ items?: Array<{ slug?: string; name?: string; price?: number }> }>;
-        };
-      };
-      const items = json.data?.boards?.flatMap((b) => b.items ?? []) ?? [];
-      const today = (json.data?.updated_at || new Date().toISOString()).slice(0, 10);
-      const tedpixItem = items.find((i) => i.slug === 'tedpix' || i.name?.includes('شاخص کل'));
-      const ewItem = items.find((i) => i.slug === 'equal-weighted-index' || i.name?.includes('هم‌وزن'));
+      const parsed = parseTindexBoards(res.text);
+      const today = (parsed.updatedAt || new Date().toISOString()).slice(0, 10);
       const tedSeries = existingSeries.find((s) => s.id === 'tedpix');
       const ewSeries = existingSeries.find((s) => s.id === 'equal_weighted');
 
-      if (tedpixItem?.price && tedpixItem.price > 1_000_000 && tedSeries) {
-        db.upsertAssetSeries(mergeSeriesPoints(tedSeries, [{ date: today, value: Math.round(tedpixItem.price) }]));
+      if (parsed.tedpix && tedSeries) {
+        db.upsertAssetSeries(mergeSeriesPoints(tedSeries, [{ date: today, value: parsed.tedpix }]));
         equityBoardStatus = 'SUCCESS';
       }
-      if (ewItem?.price && ewItem.price > 500_000 && ewSeries) {
-        db.upsertAssetSeries(mergeSeriesPoints(ewSeries, [{ date: today, value: Math.round(ewItem.price) }]));
+      if (parsed.equalWeighted && ewSeries) {
+        db.upsertAssetSeries(mergeSeriesPoints(ewSeries, [{ date: today, value: parsed.equalWeighted }]));
         equityBoardStatus = 'SUCCESS';
       }
     }
@@ -914,89 +919,107 @@ export async function syncTsetmcHistoricalIndices(): Promise<number> {
       return out.sort((a, b) => a.date.localeCompare(b.date));
     };
 
-    const tedPts = parseIndex(tedRes);
-    const ewPts = parseIndex(ewRes);
+    let tedPts = parseIndex(tedRes);
+    let ewPts = parseIndex(ewRes);
+    let usedBackup = false;
+
+    // Fallback to Tindex daily history when cdn.tsetmc.com is blocked/timing out
+    if (tedPts.length < 10) {
+      const tindexHeaders = { Referer: 'https://tindex.app/', Origin: 'https://tindex.app' };
+      const [tTedRes, tEwRes, tBoardsRes] = await Promise.allSettled([
+        fetchWithRetry('https://tindex.app/_data/indicators/tedpix/history/?range=1y&lang=fa', 1, tindexHeaders),
+        fetchWithRetry('https://tindex.app/_data/indicators/TEDPIX-EQUAL-WEIGHT/history/?range=1y&lang=fa', 1, tindexHeaders),
+        fetchWithRetry('https://tindex.app/_data/boards/?lang=fa', 1, tindexHeaders),
+      ]);
+      if (tTedRes.status === 'fulfilled' && tTedRes.value.ok) {
+        const parsedTed = parseTindexHistoryPayload(tTedRes.value.text);
+        if (parsedTed.length >= 10) {
+          tedPts = parsedTed;
+          usedBackup = true;
+        }
+      }
+      if (ewPts.length < 5 && tEwRes.status === 'fulfilled' && tEwRes.value.ok) {
+        const parsedEw = parseTindexHistoryPayload(tEwRes.value.text);
+        if (parsedEw.length >= 5) {
+          ewPts = parsedEw;
+          usedBackup = true;
+        }
+      }
+      if (tBoardsRes.status === 'fulfilled' && tBoardsRes.value.ok) {
+        const boards = parseTindexBoards(tBoardsRes.value.text);
+        const boardDate = (boards.updatedAt || new Date().toISOString()).slice(0, 10);
+        if (boards.tedpix && !tedPts.some((p) => p.date === boardDate)) {
+          tedPts = [...tedPts, { date: boardDate, value: boards.tedpix }].sort((a, b) => a.date.localeCompare(b.date));
+        }
+        if (boards.equalWeighted && !ewPts.some((p) => p.date === boardDate)) {
+          ewPts = [...ewPts, { date: boardDate, value: boards.equalWeighted }].sort((a, b) => a.date.localeCompare(b.date));
+        }
+      }
+    }
+
     const seriesList = db.getAssetSeries();
 
     if (tedPts.length > 0) {
       const tedSeries = seriesList.find((s) => s.id === 'tedpix');
       if (tedSeries) {
-        db.upsertAssetSeries(mergeSeriesPoints(tedSeries, tedPts));
+        db.upsertAssetSeries(
+          mergeSeriesPoints(tedSeries, tedPts, usedBackup ? { source: 'Tindex (پشتیبان برخط شاخص)' } : { source: 'TSETMC' })
+        );
       }
     }
     if (ewPts.length > 0) {
       const ewSeries = seriesList.find((s) => s.id === 'equal_weighted');
       if (ewSeries) {
-        db.upsertAssetSeries(mergeSeriesPoints(ewSeries, ewPts));
+        db.upsertAssetSeries(
+          mergeSeriesPoints(ewSeries, ewPts, usedBackup ? { source: 'Tindex (پشتیبان برخط شاخص)' } : { source: 'TSETMC' })
+        );
       }
     }
 
     if (tedPts.length >= 10) {
-      const recentTed = tedPts.slice(-365);
-      const ewMap = new Map(ewPts.map((p) => [p.date, p.value]));
-      const usdMap = new Map(
-        (seriesList.find((s) => s.id === 'free_usd')?.points ?? []).map((p) => [p.date, p.value])
-      );
-      const historyRows = db.getMarketHistory() as Array<{
-        date: string;
-        bourseCapRial: number;
-        farabourseCapRial: number;
-        freeUsdRial: number;
-        centerUsdRial: number;
-        marketPE: number;
-        exLossPE: number;
-        tedpix: number;
-        equalWeighted: number;
-        dailyValueRial: number;
-        retailNetFlowRial: number;
-      }>;
+      const refreshedSeries = db.getAssetSeries();
+      const usdPts = refreshedSeries.find((s) => s.id === 'free_usd')?.points ?? [];
+      const historyRows = db.getMarketHistory();
       const latestSnap = db.getLiveMarketSnapshot();
-      const latestHist = historyRows[historyRows.length - 1];
-      const latestTed = latestSnap?.tedpix || latestHist?.tedpix || recentTed[recentTed.length - 1].value;
-      const latestBourseCap = latestSnap?.bourseCapRial || latestHist?.bourseCapRial || 248_500_000_000_000_000;
-      const latestFaraCap = latestSnap?.farabourseCapRial || latestHist?.farabourseCapRial || 64_200_000_000_000_000;
-      const latestPE = latestSnap?.capWeightedPE || latestHist?.marketPE || 6.15;
-      const latestExPE = latestSnap?.exLossCapWeightedPE || latestHist?.exLossPE || 5.55;
       const rates = db.getExchangeRates();
-      const fallbackFreeUsd = rates.find((r) => r.rateType === 'FREE_MARKET_USD')?.rateValueRial || 2_925_000;
-      const fallbackCenterUsd = rates.find((r) => r.rateType === 'CENTER_REMITTANCE_USD')?.rateValueRial || 1_995_239;
+      const fallbackFreeUsd = rates.find((r) => r.rateType === 'FREE_MARKET_USD')?.rateValueRial || 2_900_900;
+      const fallbackCenterUsd = rates.find((r) => r.rateType === 'CENTER_REMITTANCE_USD')?.rateValueRial || 2_043_655;
 
-      const sortedUsdDates = Array.from(usdMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-      const resolveUsd = (dt: string) => {
-        if (usdMap.has(dt)) return usdMap.get(dt)!;
-        for (let i = sortedUsdDates.length - 1; i >= 0; i--) {
-          if (sortedUsdDates[i][0] <= dt) return sortedUsdDates[i][1];
-        }
-        return fallbackFreeUsd;
-      };
+      const builtRows = buildMarketHistoryFromIndices({
+        tedPts,
+        ewPts,
+        usdPts,
+        latestSnap,
+        existingHistory: historyRows,
+        fallbackFreeUsdRial: fallbackFreeUsd,
+        fallbackCenterUsdRial: fallbackCenterUsd,
+        maxDays: 365,
+      });
 
-      const stmt = db.db.prepare('INSERT OR REPLACE INTO market_overview_history (date, payload) VALUES (?, ?)');
-      db.db.exec('BEGIN IMMEDIATE;');
-      try {
-        for (const pt of recentTed) {
-          const ratio = latestTed > 0 ? pt.value / latestTed : 1;
-          const freeUsdRial = resolveUsd(pt.date);
-          const payload = {
-            date: pt.date,
-            bourseCapRial: Math.round(latestBourseCap * ratio),
-            farabourseCapRial: Math.round(latestFaraCap * ratio),
-            freeUsdRial,
-            centerUsdRial: Math.round(fallbackCenterUsd * Math.min(1.05, Math.max(0.4, freeUsdRial / fallbackFreeUsd))),
-            marketPE: Number((latestPE * (0.85 + 0.15 * ratio)).toFixed(2)),
-            exLossPE: Number((latestExPE * (0.85 + 0.15 * ratio)).toFixed(2)),
-            tedpix: pt.value,
-            equalWeighted: ewMap.get(pt.date) ?? Math.round((latestHist?.equalWeighted || 2_932_998) * ratio),
-            dailyValueRial: latestHist?.dailyValueRial ?? 220_000_000_000_000,
-            retailNetFlowRial: latestHist?.retailNetFlowRial ?? 0,
-          };
-          stmt.run(pt.date, JSON.stringify(payload));
+      if (builtRows.length > 0) {
+        const firstDate = builtRows[0].date;
+        const latestDate = builtRows[builtRows.length - 1].date;
+        const delRange = db.db.prepare('DELETE FROM market_overview_history WHERE date >= ? AND date <= ?');
+        const stmt = db.db.prepare('INSERT OR REPLACE INTO market_overview_history (date, payload) VALUES (?, ?)');
+        db.db.exec('BEGIN IMMEDIATE;');
+        try {
+          delRange.run(firstDate, latestDate);
+          for (const row of builtRows) {
+            stmt.run(row.date, JSON.stringify(row));
+          }
+          db.db.exec('COMMIT;');
+        } catch (err) {
+          db.db.exec('ROLLBACK;');
+          throw err;
         }
-        db.db.exec('COMMIT;');
-      } catch (err) {
-        db.db.exec('ROLLBACK;');
-        throw err;
+        db.logSync({
+          sourceName: usedBackup ? 'Tindex (تاریخچه شاخص کل و هم‌وزن)' : 'TSETMC (تاریخچه شاخص‌ها)',
+          status: 'SUCCESS',
+          message: `تاریخچه نمودارهای بازار (${builtRows.length} روز) تا تاریخ ${latestDate} به‌روز شد`,
+          recordsAffected: builtRows.length,
+        });
+        return builtRows.length;
       }
-      return recentTed.length;
     }
     return 0;
   } catch {

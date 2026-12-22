@@ -48,6 +48,7 @@ import { formatJalaliDate, formatJalaliDateTime } from '../domain/jalali';
 import { computeGoldMacroGauge, simulateFxIndustrySensitivity } from '../domain/macroAndFx';
 import type { DashboardWidgetConfig } from '../domain/types';
 import { computeSensitivityMatrix } from '../domain/valuation';
+import { mergeFxHistorySeries } from '../domain/marketSeries';
 import {
   WIDGET_CATALOG,
   type MarketChartTimeRange,
@@ -198,20 +199,9 @@ export const DashboardPage: React.FC = () => {
   );
 
   const fxChartData = useMemo(() => {
-    const rates = data?.exchangeRates ?? [];
-    const byDate = new Map<string, { date: string; jalaliDate: string; FREE?: number; CENTER?: number }>();
-    for (const r of rates) {
-      const d = r.observedAt.slice(0, 10);
-      const row = byDate.get(d) ?? { date: d, jalaliDate: formatJalaliDate(d) };
-      const val = unit === 'TOMAN' ? Math.round(r.rateValueRial / 10) : r.rateValueRial;
-      if (r.rateType === 'FREE_MARKET_USD') row.FREE = val;
-      if (r.rateType === 'CENTER_REMITTANCE_USD') row.CENTER = val;
-      byDate.set(d, row);
-    }
-    return Array.from(byDate.values())
-      .sort((a, b) => a.date.localeCompare(b.date))
-      .slice(-24);
-  }, [data?.exchangeRates, unit]);
+    const freeUsdSeries = data?.assetSeries.find((s) => s.id === 'free_usd');
+    return mergeFxHistorySeries(data?.exchangeRates ?? [], freeUsdSeries, unit, 30);
+  }, [data?.exchangeRates, data?.assetSeries, unit]);
 
   const fxSensRows = useMemo(() => {
     if (!data) return [];
@@ -1450,8 +1440,8 @@ export const DashboardPage: React.FC = () => {
                       />
                     }
                   />
-                  <Line type="monotone" dataKey="FREE" name="دلار آزاد" stroke="#0f766e" strokeWidth={2.5} isAnimationActive={false} />
-                  <Line type="monotone" dataKey="CENTER" name="حواله مرکز مبادله" stroke="#d97706" strokeWidth={2} isAnimationActive={false} />
+                  <Line type="monotone" dataKey="FREE" name="دلار آزاد" stroke="#0f766e" strokeWidth={2.5} dot={false} connectNulls isAnimationActive={false} />
+                  <Line type="monotone" dataKey="CENTER" name="حواله مرکز مبادله" stroke="#d97706" strokeWidth={2} dot={{ r: 3 }} connectNulls isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>

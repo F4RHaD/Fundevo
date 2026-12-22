@@ -264,8 +264,13 @@ export function triggerBackgroundAutoSyncIfStale(force = false) {
   if (!force && now - lastAutoSyncAttemptAt < cooldownMs) return;
 
   const liveMkt = db.getLiveMarketSnapshot();
+  const marketHistory = db.getMarketHistory();
+  const latestHistDate = marketHistory[marketHistory.length - 1]?.date ?? '';
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const histBehind = !latestHistDate || latestHistDate < todayIso;
   const isStale =
     force ||
+    histBehind ||
     !liveMkt ||
     !liveMkt.updatedAt ||
     now - new Date(liveMkt.updatedAt).getTime() > cooldownMs;
@@ -287,6 +292,7 @@ export function triggerBackgroundAutoSyncIfStale(force = false) {
         }),
         syncCodalAdapter(),
         syncGoldMacroAdapters(),
+        syncAssetBenchmarks(),
         syncTsetmcHistoricalIndices(),
       ]);
     } catch {
@@ -419,7 +425,7 @@ export function createApiApp() {
   app.post('/api/fx/sync', async (_req, res) => {
     try {
       const syncResult = await syncExchangeRateAdapters();
-      await syncAssetBenchmarks();
+      await Promise.allSettled([syncAssetBenchmarks(), syncTsetmcHistoricalIndices()]);
       res.json({ ok: true, syncResult, data: buildBootstrapPayload() });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خطا در همگام‌سازی نرخ ارز' });

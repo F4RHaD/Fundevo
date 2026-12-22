@@ -21,7 +21,8 @@ import {
   toPersianDigits,
   unitLabelFa,
 } from '../domain/currency';
-import { formatJalaliDate, formatJalaliDateTime } from '../domain/jalali';
+import { formatJalaliDateTime } from '../domain/jalali';
+import { mergeFxHistorySeries } from '../domain/marketSeries';
 import type { ExchangeRateType } from '../domain/types';
 import { exportMetadataHeader, exportRowsToCsv, exportRowsToExcel, moneyExportValue } from '../utils/exporters';
 
@@ -42,22 +43,21 @@ export const ExchangeRatesPage: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
-  if (!data) return null;
-  const unit = data.settings.currencyUnit;
-  const { latestRates, exchangeRates, fxAlerts } = data;
+  const unit = data?.settings.currencyUnit ?? 'TOMAN';
+  const exchangeRates = data?.exchangeRates ?? [];
 
   const fxChartRows = useMemo(() => {
-    const byDate = new Map<string, { date: string; jalali: string; freeUsd?: number; centerUsd?: number }>();
-    const asc = [...exchangeRates].sort((a, b) => a.observedAt.localeCompare(b.observedAt));
-    for (const r of asc) {
-      const d = r.observedAt.slice(0, 10);
-      const row = byDate.get(d) ?? { date: d, jalali: formatJalaliDate(d) };
-      if (r.rateType === 'FREE_MARKET_USD') row.freeUsd = Number(rialToDisplayAmount(r.rateValueRial, unit).toFixed(0));
-      if (r.rateType === 'CENTER_REMITTANCE_USD') row.centerUsd = Number(rialToDisplayAmount(r.rateValueRial, unit).toFixed(0));
-      byDate.set(d, row);
-    }
-    return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
-  }, [exchangeRates, unit]);
+    const freeUsdSeries = data?.assetSeries.find((s) => s.id === 'free_usd');
+    return mergeFxHistorySeries(exchangeRates, freeUsdSeries, unit, 90).map((row) => ({
+      date: row.date,
+      jalali: row.jalaliDate,
+      freeUsd: row.FREE,
+      centerUsd: row.CENTER,
+    }));
+  }, [exchangeRates, data?.assetSeries, unit]);
+
+  if (!data) return null;
+  const { latestRates, fxAlerts } = data;
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -280,7 +280,7 @@ export const ExchangeRatesPage: React.FC = () => {
                 }}
               />
               <Legend wrapperStyle={{ fontSize: '11px' }} />
-              <Line type="monotone" dataKey="freeUsd" name="دلار آزاد" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 3 }} connectNulls isAnimationActive={false} />
+              <Line type="monotone" dataKey="freeUsd" name="دلار آزاد" stroke="#0f766e" strokeWidth={2.5} dot={false} connectNulls isAnimationActive={false} />
               <Line type="monotone" dataKey="centerUsd" name="حواله مرکز مبادله" stroke="#0284c7" strokeWidth={2} dot={{ r: 3 }} connectNulls isAnimationActive={false} />
             </LineChart>
           </ResponsiveContainer>
