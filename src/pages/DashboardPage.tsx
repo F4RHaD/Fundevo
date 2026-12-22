@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -53,6 +53,11 @@ import { DataFreshnessBadge } from '../components/DataFreshnessBadge';
 import { HelpTip } from '../components/HelpTip';
 import { SourceHealthBanner } from '../components/SourceHealthBanner';
 import { WidgetCard } from '../components/WidgetCard';
+import {
+  TradingValueCategoryPanel,
+  loadStoredTradingValueCategories,
+  saveStoredTradingValueCategories,
+} from '../components/TradingValueCategoryPanel';
 import { computeAssetComparison } from '../domain/assets';
 import {
   computeDollarizedMarketCap,
@@ -74,12 +79,38 @@ import {
   mergeFxHistorySeries,
 } from '../domain/marketSeries';
 import {
+  buildTradingValueSeries,
+  formatCompactVolumeFa,
+  type TradingValueCategoryKey,
+  type TradingValueHistoryDataset,
+} from '../domain/tradingValueCategories';
+import {
   WIDGET_CATALOG,
   type MarketChartTimeRange,
   type WidgetDefinition,
   getWidgetDefinition,
   resolveDashboardWidgets,
 } from '../domain/widgets';
+
+let cachedTradingValueDataset: TradingValueHistoryDataset | null = null;
+let tradingValueDatasetPromise: Promise<TradingValueHistoryDataset> | null = null;
+
+function fetchTradingValueDatasetOnce(): Promise<TradingValueHistoryDataset> {
+  if (cachedTradingValueDataset) return Promise.resolve(cachedTradingValueDataset);
+  if (tradingValueDatasetPromise) return tradingValueDatasetPromise;
+  tradingValueDatasetPromise = fetch('/api/market/trading-value-history')
+    .then(async (res) => {
+      if (!res.ok) throw new Error('خطا در دریافت تاریخچه ۱۰ ساله ارزش معاملات');
+      const data = (await res.json()) as TradingValueHistoryDataset;
+      cachedTradingValueDataset = data;
+      return data;
+    })
+    .catch((err) => {
+      tradingValueDatasetPromise = null;
+      throw err;
+    });
+  return tradingValueDatasetPromise;
+}
 
 type ChartMetric = 'MARKET_CAP_USD' | 'MARKET_CAP_LOCAL' | 'MARKET_PE' | 'INDICES' | 'TRADING_FLOW';
 
@@ -93,6 +124,13 @@ interface DashTooltipItem {
     isMissingFlow?: boolean;
     missingReasonFa?: string;
     missingFlowReasonFa?: string;
+    granularity?: 'DAILY' | 'MONTHLY';
+    totalValHemmat?: number;
+    avgDailyVolume?: number;
+    totalVolume?: number;
+    activeDaysCount?: number;
+    tradingDaysCount?: number;
+    isLiveFallback?: boolean;
   };
 }
 
@@ -116,7 +154,7 @@ const DashGlassTooltip: React.FC<{
   return (
     <div
       dir="rtl"
-      className="glass-tooltip pointer-events-none max-w-[270px] min-w-[200px] rounded-xl px-3 py-2 text-[11px] text-slate-800 dark:text-slate-100"
+      className="glass-tooltip pointer-events-none max-w-[285px] min-w-[215px] rounded-xl px-3 py-2 text-[11px] text-slate-800 dark:text-slate-100"
     >
       {displayLabel !== '' && (
         <div className="mb-1 border-b border-slate-200/70 pb-1 font-bold text-slate-900 dark:border-slate-700/70 dark:text-slate-50">
@@ -144,6 +182,36 @@ const DashGlassTooltip: React.FC<{
             </div>
           );
         })}
+
+        {isFlowChart && !showMissingWarning && rowPayload && (
+          <>
+            {rowPayload.granularity === 'MONTHLY' &&
+              rowPayload.totalValHemmat !== undefined &&
+              rowPayload.totalValHemmat > 0 && (
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200/60 pt-1 dark:border-slate-700/60">
+                  <span className="text-slate-500 dark:text-slate-400">مجموع کل ماه</span>
+                  <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                    {formatNumber(rowPayload.totalValHemmat, 1)} همت
+                  </span>
+                </div>
+              )}
+            {rowPayload.avgDailyVolume !== undefined && rowPayload.avgDailyVolume > 0 && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400">
+                  {rowPayload.granularity === 'DAILY' ? 'حجم معاملات روز' : 'میانگین حجم روزانه'}
+                </span>
+                <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                  {formatCompactVolumeFa(rowPayload.avgDailyVolume)} برگه
+                </span>
+              </div>
+            )}
+            {rowPayload.isLiveFallback && (
+              <div className="pt-0.5 text-[10px] text-teal-700 dark:text-teal-400">
+                ثبت‌شده از نمای زنده TSETMC
+              </div>
+            )}
+          </>
+        )}
       </div>
       {showMissingWarning && (
         <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-amber-400/60 bg-amber-50/90 px-2 py-1.5 text-[10px] leading-4 text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/60 dark:text-amber-200">
@@ -352,6 +420,46 @@ export const DashboardPage: React.FC = () => {
   const usdBasis = (historyWidget?.settings?.usdBasis as 'FREE' | 'CENTER') || 'FREE';
   const chartGranularity = getGranularityForRange(timeRange);
 
+  const [tvDataset, setTvDataset] = useState<TradingValueHistoryDataset | null>(
+    () => cachedTradingValueDataset
+  );
+  const [tvLoading, setTvLoading] = useState<boolean>(!cachedTradingValueDataset);
+  const [tvError, setTvError] = useState<string | null>(null);
+  const [selectedTvCategories, setSelectedTvCategories] = useState<TradingValueCategoryKey[]>(() =>
+    loadStoredTradingValueCategories()
+  );
+
+  useEffect(() => {
+    if (cachedTradingValueDataset) {
+      setTvDataset(cachedTradingValueDataset);
+      setTvLoading(false);
+      return;
+    }
+    let active = true;
+    setTvLoading(true);
+    fetchTradingValueDatasetOnce()
+      .then((dataset) => {
+        if (!active) return;
+        setTvDataset(dataset);
+        setTvError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setTvError(err instanceof Error ? err.message : 'خطا در بارگذاری تاریخچه ارزش معاملات');
+      })
+      .finally(() => {
+        if (active) setTvLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleChangeTvCategories = (next: TradingValueCategoryKey[]) => {
+    setSelectedTvCategories(next);
+    saveStoredTradingValueCategories(next);
+  };
+
   const filteredHistory = useMemo(() => {
     const aggregated = aggregateMarketHistoryByRange(marketHistory, timeRange);
     return aggregated.map((pt) => {
@@ -373,14 +481,31 @@ export const DashboardPage: React.FC = () => {
     });
   }, [marketHistory, timeRange, usdBasis]);
 
+  const tradingValueResult = useMemo(() => {
+    if (!tvDataset) return null;
+    const liveExtras = marketHistory
+      .filter((h) => h.dailyValueSource === 'TSETMC' && h.dailyValueRial && h.dailyValueRial > 0)
+      .map((h) => ({
+        date: h.date,
+        dailyValueRial: h.dailyValueRial,
+        dailyValueSource: h.dailyValueSource,
+      }));
+    return buildTradingValueSeries({
+      dataset: tvDataset,
+      categories: selectedTvCategories,
+      range: timeRange,
+      liveExtras,
+    });
+  }, [tvDataset, selectedTvCategories, timeRange, marketHistory]);
+
   const missingDataBucketsCount = useMemo(
     () => filteredHistory.filter((pt) => pt.isMissingData).length,
     [filteredHistory]
   );
-  const missingFlowBucketsCount = useMemo(
-    () => filteredHistory.filter((pt) => pt.isMissingFlow || pt.isMissingData).length,
-    [filteredHistory]
-  );
+  const missingFlowBucketsCount = useMemo(() => {
+    if (tradingValueResult) return tradingValueResult.missingBucketsCount;
+    return filteredHistory.filter((pt) => pt.isMissingFlow || pt.isMissingData).length;
+  }, [tradingValueResult, filteredHistory]);
 
   const topOpportunities = useMemo(() => {
     const base =
@@ -929,14 +1054,16 @@ export const DashboardPage: React.FC = () => {
 
       case 'dash-market-history': {
         const isDaily = chartGranularity === 'DAILY';
-        const xInterval =
-          timeRange === '1W' || (timeRange === '1Y' && filteredHistory.length <= 14)
-            ? 0
-            : 'preserveStartEnd';
-        const xMinTickGap = timeRange === '1W' ? 4 : isDaily ? 14 : 18;
+        const activeFlowData = tradingValueResult?.points ?? [];
+        const activeLen =
+          chartMetric === 'TRADING_FLOW' && tradingValueResult
+            ? activeFlowData.length
+            : filteredHistory.length;
+        const xInterval = timeRange === '1W' ? 0 : 'preserveStartEnd';
+        const xMinTickGap = timeRange === '1W' ? 4 : isDaily ? 18 : 22;
         const granularityText = isDaily
-          ? `نمای روزانه (${toPersianDigits(filteredHistory.length)} روز معاملاتی)`
-          : `نمای ماهانه (${toPersianDigits(filteredHistory.length)} ماه · ${
+          ? `نمای روزانه (${toPersianDigits(activeLen)} روز معاملاتی)`
+          : `نمای ماهانه (${toPersianDigits(activeLen)} ماه · ${
               chartMetric === 'TRADING_FLOW' ? 'میانگین روزانه هر ماه' : 'مقدار پایان ماه'
             })`;
 
@@ -953,7 +1080,9 @@ export const DashboardPage: React.FC = () => {
               chartMetric === 'MARKET_CAP_USD'
                 ? `مبنا: ${usdBasis === 'FREE' ? 'دلار آزاد' : 'حواله مرکز مبادله'}`
                 : chartMetric === 'MARKET_CAP_LOCAL' || chartMetric === 'TRADING_FLOW'
-                ? '۱ همت = ۱٬۰۰۰ میلیارد تومان'
+                ? chartMetric === 'TRADING_FLOW'
+                  ? `${toPersianDigits(selectedTvCategories.length)} دسته فعال · ۱ همت = ۱٬۰۰۰ میلیارد تومان`
+                  : '۱ همت = ۱٬۰۰۰ میلیارد تومان'
                 : `واحد: ${unitLabelFa(unit)}`
             }`}
           >
@@ -1046,10 +1175,20 @@ export const DashboardPage: React.FC = () => {
                   !
                 </span>
                 <span>
-                  {toPersianDigits(
-                    chartMetric === 'TRADING_FLOW' ? missingFlowBucketsCount : missingDataBucketsCount
-                  )}{' '}
-                  {isDaily ? 'روز' : 'ماه'} بدون داده واقعی با مقدار <strong className="font-mono-num">۰</strong> و علامت اخطار مشخص شده است؛ برای مشاهده علت روی نقطه یا ستون هاور کنید.
+                  {chartMetric === 'TRADING_FLOW' && selectedTvCategories.length === 0 ? (
+                    'هیچ دسته‌ای از زیر نمودار انتخاب نشده است؛ حداقل یک مورد را تیک بزنید.'
+                  ) : (
+                    <>
+                      {toPersianDigits(
+                        chartMetric === 'TRADING_FLOW' ? missingFlowBucketsCount : missingDataBucketsCount
+                      )}{' '}
+                      {isDaily ? 'روز' : 'ماه'}{' '}
+                      {chartMetric === 'TRADING_FLOW'
+                        ? 'بدون معامله برای دسته‌های انتخاب‌شده با مقدار '
+                        : 'بدون داده واقعی با مقدار '}
+                      <strong className="font-mono-num">۰</strong> و علامت اخطار مشخص شده است؛ برای مشاهده علت روی نقطه یا ستون هاور کنید.
+                    </>
+                  )}
                 </span>
               </div>
             )}
@@ -1199,11 +1338,16 @@ export const DashboardPage: React.FC = () => {
                     />
                   </LineChart>
                 ) : (
-                  <BarChart data={filteredHistory} margin={{ top: 18, right: 24, left: 4, bottom: 4 }}>
+                  <BarChart data={activeFlowData} margin={{ top: 18, right: 24, left: 4, bottom: 4 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
                     <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
-                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                    <YAxis
+                      tick={{ fontSize: 11 }}
+                      width={52}
+                      tickFormatter={(v) => formatNumber(Number(v), Number(v) >= 100 ? 0 : 1)}
+                    />
                     <Tooltip
+                      cursor={{ fill: 'rgba(15, 118, 110, 0.08)', radius: 6 }}
                       wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
                       content={
                         <DashGlassTooltip
@@ -1219,7 +1363,7 @@ export const DashboardPage: React.FC = () => {
                       shape={(shapeProps: unknown) => (
                         <TradingFlowBarShape
                           {...(shapeProps as TradingFlowBarShapeProps)}
-                          compactMode={filteredHistory.length > 36}
+                          compactMode={activeFlowData.length > 36}
                         />
                       )}
                       isAnimationActive={false}
@@ -1228,6 +1372,19 @@ export const DashboardPage: React.FC = () => {
                 )}
               </ResponsiveContainer>
             </div>
+
+            {chartMetric === 'TRADING_FLOW' && (
+              <TradingValueCategoryPanel
+                selectedCategories={selectedTvCategories}
+                onChangeCategories={handleChangeTvCategories}
+                summary={tradingValueResult?.summary ?? null}
+                isDaily={isDaily}
+                loading={tvLoading}
+                error={tvError}
+                tradingDaysCount={tvDataset?.tradingDaysCount}
+                updatedAt={tvDataset?.updatedAt}
+              />
+            )}
           </WidgetCard>
         );
       }

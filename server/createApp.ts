@@ -1,5 +1,7 @@
 import express from 'express';
+import zlib from 'node:zlib';
 import { db } from './db';
+import tsetmcDailyValueRaw from './tsetmcDailyValue.json';
 import {
   provisionCompaniesFromUniverseBulk,
   provisionCompanyFromUniverse,
@@ -17,6 +19,11 @@ import { analyzeCompany } from '../src/domain/analyzer';
 import { computeMarketStatus, toJalali } from '../src/domain/jalali';
 import { computeAggregateMarketPE } from '../src/domain/ratios';
 import { computeDollarizedMarketCap, formatNumber } from '../src/domain/currency';
+import {
+  DEFAULT_TRADING_VALUE_CATEGORIES,
+  sumDayCategories,
+  type TradingValueHistoryDataset,
+} from '../src/domain/tradingValueCategories';
 import { isSecondaryBoardSymbol } from '../src/domain/widgets';
 import type {
   CompanyEntity,
@@ -28,6 +35,43 @@ import type {
   UserSettings,
 } from '../src/domain/types';
 import type { SavedScreenerFilter } from './db';
+
+const TRADING_VALUE_DATASET = tsetmcDailyValueRaw as unknown as TradingValueHistoryDataset;
+const TRADING_VALUE_JSON_STR = JSON.stringify(TRADING_VALUE_DATASET);
+const TRADING_VALUE_JSON_BUF = Buffer.from(TRADING_VALUE_JSON_STR, 'utf8');
+const TRADING_VALUE_GZIP_BUF = zlib.gzipSync(TRADING_VALUE_JSON_BUF);
+const TRADING_VALUE_DATES_SORTED = Object.keys(TRADING_VALUE_DATASET.records).sort();
+const TRADING_VALUE_LATEST_DATE =
+  TRADING_VALUE_DATES_SORTED[TRADING_VALUE_DATES_SORTED.length - 1] ?? '';
+const TRADING_VALUE_LATEST_DEFAULT_SUM = TRADING_VALUE_LATEST_DATE
+  ? sumDayCategories(
+      TRADING_VALUE_DATASET.records[TRADING_VALUE_LATEST_DATE],
+      DEFAULT_TRADING_VALUE_CATEGORIES
+    )
+  : { valueRial: 0, volume: 0, hasAny: false };
+
+function computeDefaultAvg30dFromDataset(anchorDate: string): number | null {
+  if (!anchorDate) return null;
+  const anchorMs = new Date(`${anchorDate.slice(0, 10)}T12:00:00Z`).getTime();
+  if (!Number.isFinite(anchorMs)) return null;
+  const cutoffIso = new Date(anchorMs - 30 * 86_400_000).toISOString().slice(0, 10);
+  let total = 0;
+  let count = 0;
+  for (const dt of TRADING_VALUE_DATES_SORTED) {
+    if (dt < cutoffIso) continue;
+    const sum = sumDayCategories(
+      TRADING_VALUE_DATASET.records[dt],
+      DEFAULT_TRADING_VALUE_CATEGORIES
+    );
+    if (sum.hasAny) {
+      total += sum.valueRial;
+      count += 1;
+    }
+  }
+  return count > 0 ? Math.round(total / count) : null;
+}
+
+const DEFAULT_DATASET_AVG_30D_RIAL = computeDefaultAvg30dFromDataset(TRADING_VALUE_LATEST_DATE);
 
 export function buildBootstrapPayload() {
   const settings = db.getSettings();
@@ -170,33 +214,45 @@ export function buildBootstrapPayload() {
     (marketUniverse.length > 50
       ? marketUniverse.reduce((s, x) => s + (x.dailyValueRial || 0), 0) || null
       : null) ??
+    (TRADING_VALUE_LATEST_DEFAULT_SUM.hasAny
+      ? TRADING_VALUE_LATEST_DEFAULT_SUM.valueRial
+      : null) ??
     latestAuthenticFlowRow?.dailyValueRial ??
     null;
 
   const recent30Cutoff = (() => {
-    const lastDt = marketHistory[marketHistory.length - 1]?.date;
+    const lastDt = marketHistory[marketHistory.length - 1]?.date || TRADING_VALUE_LATEST_DATE;
     const ms = lastDt ? new Date(`${lastDt.slice(0, 10)}T12:00:00Z`).getTime() : Date.now();
     return new Date(ms - 30 * 86_400_000).toISOString().slice(0, 10);
   })();
-  const valid30dFlows = marketHistory.filter(
-    (h: {
-      date: string;
-      dailyValueRial?: number | null;
-      dailyValueSource?: string;
-    }) =>
+  const valid30dMap = new Map<string, number>();
+  for (const dt of TRADING_VALUE_DATES_SORTED) {
+    if (dt < recent30Cutoff) continue;
+    const s = sumDayCategories(TRADING_VALUE_DATASET.records[dt], DEFAULT_TRADING_VALUE_CATEGORIES);
+    if (s.hasAny) valid30dMap.set(dt, s.valueRial);
+  }
+  for (const h of marketHistory as Array<{
+    date: string;
+    dailyValueRial?: number | null;
+    dailyValueSource?: string;
+  }>) {
+    if (
       h.date >= recent30Cutoff &&
-      h.dailyValueSource !== 'NONE' &&
+      h.date > TRADING_VALUE_LATEST_DATE &&
+      h.dailyValueSource === 'TSETMC' &&
       h.dailyValueRial !== null &&
       h.dailyValueRial !== undefined &&
       h.dailyValueRial > 0
-  );
+    ) {
+      valid30dMap.set(h.date, h.dailyValueRial);
+    }
+  }
   const avg30dTradingValueRial: number | null =
-    valid30dFlows.length > 0
+    valid30dMap.size > 0
       ? Math.round(
-          valid30dFlows.reduce((sum: number, h: { dailyValueRial: number }) => sum + h.dailyValueRial, 0) /
-            valid30dFlows.length
+          Array.from(valid30dMap.values()).reduce((sum, val) => sum + val, 0) / valid30dMap.size
         )
-      : null;
+      : DEFAULT_DATASET_AVG_30D_RIAL;
 
   const retailBuyValueRial = liveMkt?.retailBuyValueRial ?? 0;
   const retailSellValueRial = liveMkt?.retailSellValueRial ?? 0;
@@ -361,6 +417,25 @@ export function createApiApp() {
       res.json(buildBootstrapPayload());
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'خطای داخلی سرور' });
+    }
+  });
+
+  app.get('/api/market/trading-value-history', (req, res) => {
+    try {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('Vary', 'Accept-Encoding');
+      const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
+      if (acceptEncoding.includes('gzip')) {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.send(TRADING_VALUE_GZIP_BUF);
+      } else {
+        res.send(TRADING_VALUE_JSON_BUF);
+      }
+    } catch (err) {
+      res
+        .status(500)
+        .json({ error: err instanceof Error ? err.message : 'خطا در خواندن تاریخچه ارزش معاملات' });
     }
   });
 
