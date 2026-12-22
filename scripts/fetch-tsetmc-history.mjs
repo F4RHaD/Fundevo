@@ -70,11 +70,13 @@ async function fetchJson(url, { retries = 3, timeoutMs = 22000 } = {}) {
       if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
         throw new Error(`Non-JSON response (${trimmed.slice(0, 120)})`);
       }
+      // Preserve 15+ digit TSETMC insCode integers as strings so JSON.parse does not round them past MAX_SAFE_INTEGER
+      const safeJson = trimmed.replace(/"(insCode|InsCode)"\s*:\s*(\d+)/g, '"$1":"$2"');
       return {
         empty: false,
-        data: JSON.parse(trimmed),
+        data: JSON.parse(safeJson),
         bytes: Buffer.byteLength(text, 'utf8'),
-        wireBytes: contentLength || Buffer.byteLength(text, 'utf8'),
+        wireBytes: contentLength > 0 ? contentLength : null,
         contentEncoding,
       };
     } catch (err) {
@@ -118,53 +120,65 @@ function isSecondaryBoardSymbol(rawSymbol) {
   return /[0-9\u06f0-\u06f9]$/.test(sym);
 }
 
-function classifyFundByText(subSectorText, nameText, symText) {
+function classifyFundByText(subSectorText, nameText, symText, cIsin = '') {
   const sub = normalizeFa(subSectorText);
   const name = normalizeFa(nameText);
   const sym = normalizeFa(symText);
   const all = `${sub} ${name} ${sym}`;
 
-  // Order matters! Specific categories before generic ones.
   // 1) Leveraged equity funds (صندوق اهرمی)
-  if (/اهرمی/.test(sub) || /اهرمی|اهرم|شتاب|موج|جهش|توان|اهرمگر|نارنج اهرم|بیدار/.test(`${sub} ${name}`) && /اهرمی/.test(`${sub} ${name}`)) {
-    return 'lv';
-  }
   if (/اهرمی/.test(all)) {
     return 'lv';
   }
 
   // 2) Silver funds (صندوق نقره)
-  if (/نقره|سیمین/.test(sub) || (/نقره/.test(name) && /صندوق|شمش|گواهی/.test(all))) {
+  if (
+    /نقره|سیمین|نقرسا/.test(sub) ||
+    /نقره|سیمین|نقرسا/.test(sym) ||
+    (/نقره|سیمین/.test(name) && !/طلا/.test(name))
+  ) {
     return 'sv';
   }
 
   // 3) Gold funds (صندوق طلا)
   if (
-    /طلا|سکه|شمش طلا/.test(sub) ||
-    (/طلا|سکه/.test(name) && !/طلایی/.test(name)) ||
-    /^(عیار|کهربا|لوتوس|گوهر|جواهر|گنج|ناب|تابش|زر|مثقال|آلتون|زرفام|ریتون|زروان|درخشان|گلدیس|نهال)$/.test(sym)
+    /طلا|سکه|شمش طلا|فلزات نفیس/.test(sub) ||
+    ((/طلا|سکه|گلد|نفيس|نفیس/.test(name)) && !/طلایی/.test(name) && !/درآمد ثابت|سهامی/.test(sub)) ||
+    /^(عیار|کهربا|لوتوس|گوهر|جواهر|گنج|ناب|تابش|زر|مثقال|آلتون|زرفام|ریتون|زروان|درخشان|گلدیس|نهال|مهرگلد)$/.test(sym)
   ) {
-    // Make sure subSector isn't explicitly fixed income or equity
     if (!/درآمد ثابت|سهامی/.test(sub)) return 'gd';
   }
 
-  // 4) Fixed income funds (صندوق درآمد ثابت)
-  if (/درآمد ثابت|در امد ثابت|اوراق بهادار با درآمد|سپرده|نقدی/.test(sub) || /درآمد ثابت|در امد ثابت/.test(name)) {
+  // 4) Fixed income funds (صندوق درآمد ثابت — including '-د' suffix in lVal30)
+  if (
+    /درآمد\s*ثابت|در\s*امد\s*ثابت|اوراق بهادار با درآمد|سپرده|نقدی|د\.\s*ثابت/.test(sub) ||
+    /درآمد\s*ثابت|در\s*امد\s*ثابت|بازده ثابت|د\.\s*ثابت|مختلط با درآمد/.test(name) ||
+    /-\s*د\s*\d*$/.test(name)
+  ) {
     return 'fi';
   }
 
-  // 5) Other commodity / real estate / project / VC / private equity funds
-  if (/کالا|زعفران|پسته|زیربنا|مسکن|املاک|مستغلات|زمین|ساختمان|پروژه|جسورانه|خصوصی|ارزی|سایر/.test(sub)) {
-    if (/طلا/.test(name)) return 'gd';
+  // 5) Equity / sectoral / index / mixed funds (صندوق سهامی و مختلط — including '-س' / '-م' suffix in lVal30)
+  if (
+    /سهام|بخشی|شاخصی|مختلط|تضمین اصل|بازنشستگی/.test(sub) ||
+    /مختلط|تضمین اصل|شاخصی|بخشی|بازنشستگی/.test(name) ||
+    /-\s*[سم]\s*\d*$/.test(name)
+  ) {
+    return 'ef';
+  }
+
+  // 6) Other commodity / real estate / project / VC / private equity funds
+  if (/کالا|زعفران|پسته|زیربنا|مسکن|املاک|مستغلات|زمین|ساختمان|پروژه|جسورانه|خصوصی|ارزی/.test(sub)) {
+    if (/طلا|نفيس|نفیس/.test(name)) return 'gd';
     if (/نقره/.test(name)) return 'sv';
     return 'cm';
   }
-  if (/زعفران|پسته|املاک و مستغلات|ساختمانی|جسورانه|پروژه|در اوراق بهادار مبتنی بر کالا/.test(name)) {
+  if (/زعفران|پسته|املاک و مستغلات|ساختمانی|جسورانه|پروژه/.test(name)) {
     return 'cm';
   }
 
-  // 6) Equity / sectoral / index / mixed funds (صندوق سهامی و مختلط)
-  if (/سهام|بخشی|شاخصی|مختلط|تضمین اصل|بازنشستگی/.test(sub) || /سهام|مختلط|بخشی|شاخصی|تضمین اصل/.test(name)) {
+  // Note: IRTK... without explicit name/subsector should resolve via GetInstrumentIdentity
+  if (/سهامی|در\s*سهام/.test(name) && !cIsin.startsWith('IRTK')) {
     return 'ef';
   }
 
@@ -209,24 +223,17 @@ function classifyInstrument(row, identityMap) {
   const info = getRowIdentity(row, identityMap);
   const { rawSym, rawName, cIsin, yVal, flow, cgrValCotTitle, subSectorTitle } = info;
 
-  // Exclude options & futures first (separate bucket 'op')
+  // 1) Options, futures, commodity certificates (IRE9... = agricultural/energy certs, IRO9... = options)
   if (
     cIsin.startsWith('IRO9') ||
     cIsin.startsWith('IROF') ||
+    cIsin.startsWith('IRE9') ||
     /مشتقه|اختیار|آتی/.test(cgrValCotTitle)
   ) {
     return 'op';
   }
 
-  // Exclude wholesale / block / TAL secondary boards (separate bucket 'bl')
-  if (
-    isSecondaryBoardSymbol(rawSym) ||
-    /بلوک|عمده|توافقی|انتقال/.test(cgrValCotTitle)
-  ) {
-    return 'bl';
-  }
-
-  // Debt instruments, treasury bills, sukuk, housing rights (تسه)
+  // 2) Debt instruments, treasury bills, sukuk, housing rights (تسه) — BEFORE trailing-digit block check!
   if (
     cIsin.startsWith('IRB') ||
     cIsin.startsWith('IRK') ||
@@ -235,39 +242,54 @@ function classifyInstrument(row, identityMap) {
     (/اخزا|اراد|سخا|تملی|تسه|مرابحه|اجاره|سلف|صکوک|گواهی سپرده/.test(rawName) &&
       !cIsin.startsWith('IRT') &&
       !cIsin.startsWith('IRO1') &&
-      !cIsin.startsWith('IRO5'))
+      !cIsin.startsWith('IRO5') &&
+      !cIsin.startsWith('IROT'))
   ) {
     return 'db';
   }
 
-  // Funds / ETFs -> classify into lv / gd / sv / fi / cm / ef
+  // 3) Wholesale / block / TAL secondary boards
+  // Only treat trailing-digit symbol as secondary/block when ISIN does NOT end in '0001' (primary normal board)
+  // OR when ISIN explicitly ends in 0002..0009 (block/TAL/wholesale), OR marketTitle explicitly says block/wholesale.
+  const isinSuffix = cIsin.length >= 12 ? cIsin.slice(-4) : '';
+  const isNonPrimaryIsin = /^000[2-9]$/.test(isinSuffix);
+  const isPrimaryIsin = isinSuffix === '0001';
+  if (
+    /بلوک|عمده|توافقی|انتقال/.test(cgrValCotTitle) ||
+    isNonPrimaryIsin ||
+    (isSecondaryBoardSymbol(rawSym) && !isPrimaryIsin)
+  ) {
+    return 'bl';
+  }
+
+  // 4) Funds / ETFs -> classify into lv / gd / sv / fi / cm / ef
   if (looksLikeFund(info)) {
-    const cls = classifyFundByText(subSectorTitle, rawName, rawSym);
+    const cls = classifyFundByText(subSectorTitle, rawName, rawSym, cIsin);
     return cls || 'un_fund';
   }
 
-  // Preemptive rights (حق تقدم)
-  const isRightsByIsin =
-    cIsin.startsWith('IRR') || (cIsin.startsWith('IRO') && cIsin.endsWith('0002'));
+  // 5) Preemptive rights (حق تقدم)
+  const isRightsByIsin = cIsin.startsWith('IRR');
   const isRightsByYVal = [400, 403, 404, 409].includes(yVal);
   const isRightsBySym = /ح$/.test(rawSym) && !cIsin.startsWith('IRT') && !cIsin.startsWith('IRB');
   if (
     isRightsByYVal ||
-    ((isRightsByIsin || isRightsBySym) &&
-      (/حق تقدم/.test(rawName) || (isRightsBySym && (cIsin.startsWith('IRO') || cIsin.startsWith('IRR') || flow === 1 || flow === 2 || flow === 4))))
+    isRightsByIsin ||
+    (isRightsBySym && (/حق تقدم/.test(rawName) || cIsin.startsWith('IRO') || flow === 1 || flow === 2 || flow === 4))
   ) {
-    if (/حق تقدم/.test(rawName) || isRightsByYVal || isRightsBySym) {
+    if (/حق تقدم/.test(rawName) || isRightsByYVal || isRightsByIsin || isRightsBySym) {
       return 'rt';
     }
   }
 
-  // Ordinary equities (سهام عادی)
+  // 6) Ordinary equities (سهام عادی — including IROT base/OTC!)
   const isEquityYVal = [300, 301, 303, 309, 313].includes(yVal);
   const isEquityIsin =
     cIsin.startsWith('IRO1') ||
     cIsin.startsWith('IRO3') ||
     cIsin.startsWith('IRO5') ||
-    cIsin.startsWith('IRO7');
+    cIsin.startsWith('IRO7') ||
+    cIsin.startsWith('IROT');
   if (isEquityYVal || (isEquityIsin && !cIsin.startsWith('IRO9'))) {
     return 'eq';
   }
@@ -303,6 +325,7 @@ async function resolveIdentity(insCode, identityMap, stats) {
       stats.wireBytes += res.wireBytes || 0;
       stats.rawBytes += res.bytes || 0;
       stats.idLookups++;
+      stats.idOk = (stats.idOk || 0) + 1;
     }
     const d = res.data?.instrumentIdentity ?? res.data ?? {};
     const entry = {
@@ -315,7 +338,11 @@ async function resolveIdentity(insCode, identityMap, stats) {
     };
     identityMap.set(insCode, entry);
     return entry;
-  } catch {
+  } catch (err) {
+    if (stats) {
+      stats.idFail = (stats.idFail || 0) + 1;
+      if (!stats.sampleIdError) stats.sampleIdError = `${insCode}: ${String(err).slice(0, 120)}`;
+    }
     return null;
   }
 }
@@ -347,6 +374,15 @@ function toBillionToman(rial) {
   return Math.round(rial / 1e10);
 }
 
+function toBillionUnits(vol) {
+  return Number((vol / 1e9).toFixed(2));
+}
+
+function formatSizeKB(res) {
+  if (res.wireBytes) return `wire=${(res.wireBytes / 1024).toFixed(1)}KB, raw=${(res.bytes / 1024).toFixed(1)}KB (${res.contentEncoding})`;
+  return `raw=${(res.bytes / 1024).toFixed(1)}KB (chunked ${res.contentEncoding})`;
+}
+
 async function runProbe(outPath) {
   console.log('=== FUNDEVO TSETMC PROBE (All Categories) ===');
   const identityMap = new Map();
@@ -366,11 +402,12 @@ async function runProbe(outPath) {
       stats.rawBytes += res.bytes || 0;
       report.endpoints[`GetMarketOverview/${flow}`] = {
         ok: true,
-        wireKB: Number((res.wireBytes / 1024).toFixed(1)),
+        wireKB: res.wireBytes ? Number((res.wireBytes / 1024).toFixed(1)) : null,
+        rawKB: Number((res.bytes / 1024).toFixed(1)),
         contentEncoding: res.contentEncoding,
         sample: res.data?.marketOverview ?? res.data,
       };
-      console.log(`OK GetMarketOverview/${flow}: wire=${(res.wireBytes / 1024).toFixed(1)}KB (${res.contentEncoding})`);
+      console.log(`OK GetMarketOverview/${flow}: ${formatSizeKB(res)}`);
     } catch (e) {
       report.endpoints[`GetMarketOverview/${flow}`] = { ok: false, error: String(e) };
       console.log(`FAIL GetMarketOverview/${flow}: ${e}`);
@@ -507,7 +544,196 @@ async function runProbe(outPath) {
   };
   fs.mkdirSync(path.dirname(outPath) || '.', { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf8');
-  console.log(`\nProbe done! Wire=${report.networkStats.totalWireMB}MB, Raw=${report.networkStats.totalRawMB}MB, Lookups=${stats.idLookups}`);
+  console.log(`\nProbe done! Wire=${report.networkStats.totalWireMB}MB (0 if chunked), Raw=${report.networkStats.totalRawMB}MB, Lookups=${stats.idLookups}`);
+  console.log(`Saved to: ${outPath}`);
+}
+
+const BENCHMARK_20261221 = {
+  'سهام+ح.تقدم+ص.سهامی+درآمدثابت': { valBT: 135333, volB: 149 },
+  'سهام+ح.تقدم+ص.سهامی(شامل اهرمی)': { valBT: 82534, volB: 130 },
+  'سهام+حق تقدم': { valBT: 60809, volB: 127 },
+  'صندوق سهامی+اهرمی': { valBT: 21725, volB: 2.8 },
+  'صندوق درآمد ثابت (fi)': { valBT: 52800, volB: 19 },
+  'صندوق اهرمی (lv)': { valBT: 12626, volB: 1.1 },
+  'صندوق طلا (gd)': { valBT: 10377, volB: 1.2 },
+  'صندوق نقره (sv)': { valBT: 661, volB: 0.67 },
+};
+
+async function runVerify(args) {
+  const deven = String(args.deven || '20261221').replace(/-/g, '');
+  const outPath = args.out || `tmp/tsetmc-verify-${deven}.json`;
+  const identityCachePath = args['identity-cache'] || 'tmp/tsetmc-identity-cache.json';
+  const concurrency = Math.max(1, Math.min(8, Number(args.concurrency || 6)));
+
+  console.log(`=== FUNDEVO TSETMC VERIFY (${deven}, c=${concurrency}) ===`);
+  const identityCacheObj = fs.existsSync(identityCachePath)
+    ? JSON.parse(fs.readFileSync(identityCachePath, 'utf8'))
+    : {};
+  const identityMap = new Map(Object.entries(identityCacheObj));
+  const stats = { wireBytes: 0, rawBytes: 0, idLookups: 0, idOk: 0, idFail: 0, sampleIdError: null };
+
+  const url = `https://cdn.tsetmc.com/api/ClosingPrice/GetInstrmentsHistoryInDay/${deven}`;
+  const res = await fetchJson(url, { retries: 3, timeoutMs: 25000 });
+  stats.wireBytes += res.wireBytes || 0;
+  stats.rawBytes += res.bytes || 0;
+  const rows = extractDailyRows(res.data);
+  console.log(`OK GetInstrmentsHistoryInDay/${deven}: ${formatSizeKB(res)}, rows=${rows.length}`);
+  if (rows.length === 0) {
+    throw new Error(`No trading rows returned for ${deven}`);
+  }
+
+  // Resolve ALL un_fund rows AND any large (>= 20B Toman) unknown rows so we get 100% visibility
+  const pendingSet = new Set();
+  for (const r of rows) {
+    const val = Number(getRowField(r, ['qTotCap', 'qtc', 'tradeValue']) ?? 0);
+    const vol = Number(getRowField(r, ['qTotTran5J', 'qtj', 'tradeVolume']) ?? 0);
+    if (val <= 0 && vol <= 0) continue;
+    const cls = classifyInstrument(r, identityMap);
+    if (cls === 'un_fund' || (cls === 'un' && val >= 20e10)) {
+      const ins = String(getRowField(r, ['insCode', 'InsCode']) ?? '');
+      if (ins && !identityMap.has(ins)) pendingSet.add(ins);
+    }
+  }
+  const pending = Array.from(pendingSet);
+  console.log(`Resolving ${pending.length} instrument identities (cached: ${identityMap.size})...`);
+
+  let done = 0;
+  for (let i = 0; i < pending.length; i += concurrency) {
+    const batch = pending.slice(i, i + concurrency);
+    await Promise.all(batch.map((ins) => resolveIdentity(ins, identityMap, stats)));
+    done += batch.length;
+    if (done % 24 === 0 || done === pending.length) {
+      console.log(`  identities ${done}/${pending.length} (ok=${stats.idOk}, fail=${stats.idFail})`);
+    }
+  }
+
+  // Persist identity cache for future verify/backfill runs
+  fs.mkdirSync(path.dirname(identityCachePath) || '.', { recursive: true });
+  fs.writeFileSync(identityCachePath, JSON.stringify(Object.fromEntries(identityMap)), 'utf8');
+
+  const buckets = emptyBuckets();
+  const bucketItems = {};
+  for (const k of [...CATEGORY_KEYS, 'un_fund']) bucketItems[k] = [];
+  const byIsinPrefix = {};
+  const rightsCandidates = [];
+
+  for (const r of rows) {
+    const val = Number(getRowField(r, ['qTotCap', 'qtc', 'tradeValue']) ?? 0);
+    const vol = Number(getRowField(r, ['qTotTran5J', 'qtj', 'tradeVolume']) ?? 0);
+    if ((!Number.isFinite(val) || val <= 0) && (!Number.isFinite(vol) || vol <= 0)) continue;
+
+    const info = getRowIdentity(r, identityMap);
+    const rawCls = classifyInstrument(r, identityMap);
+    const cls = rawCls === 'un_fund' ? 'un' : rawCls;
+    buckets[cls][0] += val > 0 ? val : 0;
+    buckets[cls][1] += vol > 0 ? vol : 0;
+
+    const compactRow = {
+      id: info.cIsin,
+      sym: info.rawSym,
+      name: info.rawName,
+      valBT: Number((val / 1e10).toFixed(1)),
+      volB: Number((vol / 1e9).toFixed(3)),
+      ins: info.insCode,
+      sec: info.cSecVal || undefined,
+      sub: info.subSectorTitle || undefined,
+      title: info.cgrValCotTitle || undefined,
+    };
+    bucketItems[rawCls].push(compactRow);
+
+    const pfx = `${info.cIsin.slice(0, 4) || 'NONE'}_${info.cIsin.slice(-4) === '0001' ? '0001' : 'oth'}`;
+    if (!byIsinPrefix[pfx]) byIsinPrefix[pfx] = { count: 0, valBT: 0, volB: 0 };
+    byIsinPrefix[pfx].count++;
+    byIsinPrefix[pfx].valBT += val / 1e10;
+    byIsinPrefix[pfx].volB += vol / 1e9;
+
+    if (info.cIsin.startsWith('IRR') || /ح$/.test(info.rawSym) || /حق/.test(info.rawName)) {
+      rightsCandidates.push({ ...compactRow, cls: rawCls });
+    }
+  }
+
+  for (const k of Object.keys(byIsinPrefix)) {
+    byIsinPrefix[k].valBT = Math.round(byIsinPrefix[k].valBT);
+    byIsinPrefix[k].volB = Number(byIsinPrefix[k].volB.toFixed(2));
+  }
+
+  const byBucketTop = {};
+  const counts = {};
+  for (const k of [...CATEGORY_KEYS, 'un_fund']) {
+    const arr = bucketItems[k].sort((a, b) => b.valBT - a.valBT);
+    counts[k] = arr.length;
+    const limit = k === 'gd' || k === 'sv' || k === 'un' || k === 'un_fund' ? 30 : 12;
+    byBucketTop[k] = arr.slice(0, limit);
+  }
+
+  const eqRt = [buckets.eq[0] + buckets.rt[0], buckets.eq[1] + buckets.rt[1]];
+  const efLv = [buckets.ef[0] + buckets.lv[0], buckets.ef[1] + buckets.lv[1]];
+  const eqRtEfLv = [eqRt[0] + efLv[0], eqRt[1] + efLv[1]];
+  const withFi = [eqRtEfLv[0] + buckets.fi[0], eqRtEfLv[1] + buckets.fi[1]];
+
+  const summary = {
+    'سهام+ح.تقدم+ص.سهامی+درآمدثابت': { valBT: toBillionToman(withFi[0]), volB: toBillionUnits(withFi[1]) },
+    'سهام+ح.تقدم+ص.سهامی(شامل اهرمی)': { valBT: toBillionToman(eqRtEfLv[0]), volB: toBillionUnits(eqRtEfLv[1]) },
+    'سهام+حق تقدم': { valBT: toBillionToman(eqRt[0]), volB: toBillionUnits(eqRt[1]) },
+    'صندوق سهامی+اهرمی': { valBT: toBillionToman(efLv[0]), volB: toBillionUnits(efLv[1]) },
+    'سهام عادی (eq)': { valBT: toBillionToman(buckets.eq[0]), volB: toBillionUnits(buckets.eq[1]) },
+    'حق تقدم (rt)': { valBT: toBillionToman(buckets.rt[0]), volB: toBillionUnits(buckets.rt[1]) },
+    'صندوق سهامی/مختلط بدون اهرمی (ef)': { valBT: toBillionToman(buckets.ef[0]), volB: toBillionUnits(buckets.ef[1]) },
+    'صندوق اهرمی (lv)': { valBT: toBillionToman(buckets.lv[0]), volB: toBillionUnits(buckets.lv[1]) },
+    'صندوق درآمد ثابت (fi)': { valBT: toBillionToman(buckets.fi[0]), volB: toBillionUnits(buckets.fi[1]) },
+    'صندوق طلا (gd)': { valBT: toBillionToman(buckets.gd[0]), volB: toBillionUnits(buckets.gd[1]) },
+    'صندوق نقره (sv)': { valBT: toBillionToman(buckets.sv[0]), volB: toBillionUnits(buckets.sv[1]) },
+    'سایر کالایی/املاک (cm)': { valBT: toBillionToman(buckets.cm[0]), volB: toBillionUnits(buckets.cm[1]) },
+    'اوراق بدهی (db)': { valBT: toBillionToman(buckets.db[0]), volB: toBillionUnits(buckets.db[1]) },
+    'آپشن/آتی (op)': { valBT: toBillionToman(buckets.op[0]), volB: toBillionUnits(buckets.op[1]) },
+    'بلوکی/فرعی (bl)': { valBT: toBillionToman(buckets.bl[0]), volB: toBillionUnits(buckets.bl[1]) },
+    'نامشخص (un)': { valBT: toBillionToman(buckets.un[0]), volB: toBillionUnits(buckets.un[1]) },
+  };
+
+  let benchmarkDiff = null;
+  if (deven === '20261221') {
+    benchmarkDiff = {};
+    console.log('\n--- Comparison vs Benchmark Screenshot (2026-12-21 / 1405-09-30) ---');
+    for (const [k, bench] of Object.entries(BENCHMARK_20261221)) {
+      const got = summary[k];
+      const dv = got.valBT - bench.valBT;
+      benchmarkDiff[k] = { gotValBT: got.valBT, benchValBT: bench.valBT, diffValBT: dv, gotVolB: got.volB, benchVolB: bench.volB };
+      console.log(`  ${k}: got=${got.valBT} vs bench=${bench.valBT} (diff=${dv >= 0 ? '+' : ''}${dv} B-Toman) | vol=${got.volB}B vs ${bench.volB}B`);
+    }
+  }
+
+  console.log('\n--- Other Buckets ---');
+  for (const k of ['سایر کالایی/املاک (cm)', 'اوراق بدهی (db)', 'آپشن/آتی (op)', 'بلوکی/فرعی (bl)', 'نامشخص (un)']) {
+    console.log(`  ${k}: ${summary[k].valBT} B-Toman | ${summary[k].volB}B units`);
+  }
+
+  const report = {
+    generatedAt: new Date().toISOString(),
+    deven,
+    totalRows: rows.length,
+    counts,
+    summary,
+    benchmarkDiff,
+    byIsinPrefix,
+    rightsCandidates: rightsCandidates.sort((a, b) => b.valBT - a.valBT).slice(0, 20),
+    byBucketTop,
+    identityStats: {
+      cachedTotal: identityMap.size,
+      lookedUp: stats.idLookups,
+      ok: stats.idOk,
+      fail: stats.idFail,
+      sampleError: stats.sampleIdError,
+    },
+    networkStats: {
+      totalWireMB: Number((stats.wireBytes / 1048576).toFixed(2)),
+      totalRawMB: Number((stats.rawBytes / 1048576).toFixed(2)),
+    },
+  };
+
+  fs.mkdirSync(path.dirname(outPath) || '.', { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf8');
+  console.log(`\nVERIFY done! Raw=${report.networkStats.totalRawMB}MB, Lookups=${stats.idLookups} (ok=${stats.idOk}, fail=${stats.idFail})`);
+  if (stats.sampleIdError) console.log(`Sample identity error: ${stats.sampleIdError}`);
   console.log(`Saved to: ${outPath}`);
 }
 
@@ -649,6 +875,11 @@ const mode = args.mode || 'probe';
 if (mode === 'probe') {
   runProbe(args.out || 'tmp/tsetmc-probe-report.json').catch((err) => {
     console.error('PROBE FAILED:', err);
+    process.exit(1);
+  });
+} else if (mode === 'verify') {
+  runVerify(args).catch((err) => {
+    console.error('VERIFY FAILED:', err);
     process.exit(1);
   });
 } else if (mode === 'backfill') {
