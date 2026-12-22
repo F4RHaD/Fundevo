@@ -44,15 +44,39 @@ jobs:
       - name: Run TSETMC Probe
         if: ${{ inputs.mode == 'probe' }}
         run: |
-          node scripts/fetch-tsetmc-history.mjs --mode=probe --out=tmp/tsetmc-probe-report.json
-          cat tmp/tsetmc-probe-report.json | head -c 12000
-
-      - name: Upload Probe Report
-        if: ${{ inputs.mode == 'probe' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: tsetmc-probe-report
-          path: tmp/tsetmc-probe-report.json
+          echo "=== CURL DIAGNOSTICS ==="
+          for URL in \
+            "https://cdn.tsetmc.com/api/MarketData/GetMarketOverview/1" \
+            "https://cdn.tsetmc.com/api/ClosingPrice/GetInstrmentsHistoryInDay/20261115" \
+            "https://old.tsetmc.com/tsev2/data/MarketWatchInit.aspx?h=0&r=0" \
+            "https://webgw.tse.ir/InstrumentProvider/api/v1/MarketWatch/MarketWatchCash/fa"; do
+            echo "--- $URL ---"
+            curl -sS -o /tmp/probe_body -D /tmp/probe_hdr --max-time 10 \
+              -w "HTTP=%{http_code} SIZE=%{size_download} TIME=%{time_total} IP=%{remote_ip}\n" \
+              -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+              -H "Accept: application/json, text/plain, */*" \
+              -H "Referer: https://tsetmc.com/" \
+              "$URL" 2>&1 || echo "CURL_EXIT=$?"
+            head -c 250 /tmp/probe_body 2>/dev/null || true
+            echo ""
+          done
+          echo "=== CURL -k (insecure TLS test) ==="
+          curl -k -sS -o /tmp/probe_k --max-time 10 \
+            -w "HTTP=%{http_code} SIZE=%{size_download} TIME=%{time_total} IP=%{remote_ip}\n" \
+            -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+            -H "Referer: https://tsetmc.com/" \
+            "https://cdn.tsetmc.com/api/MarketData/GetMarketOverview/1" 2>&1 || echo "CURL_K_EXIT=$?"
+          head -c 250 /tmp/probe_k 2>/dev/null || true
+          echo ""
+          echo "=== NODE PROBE ==="
+          node -e '
+            fetch("https://cdn.tsetmc.com/api/MarketData/GetMarketOverview/1", {
+              headers: { "User-Agent": "Mozilla/5.0 Chrome/131.0.0.0" },
+              signal: AbortSignal.timeout(8000)
+            }).then(async r => console.log("NODE_OK", r.status, (await r.text()).slice(0,150)))
+              .catch(e => console.log("NODE_ERR", e.message, e.cause));
+          '
+          echo "DONE"
 
       - name: Run TSETMC Backfill
         if: ${{ inputs.mode == 'backfill' }}
