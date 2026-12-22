@@ -83,6 +83,9 @@ async function fetchWithRetry(
 }
 
 const TSETMC_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  'Accept-Language': 'fa-IR,fa;q=0.9,en;q=0.8',
   Referer: 'https://tsetmc.com/',
   Origin: 'https://tsetmc.com',
 };
@@ -1430,8 +1433,8 @@ export async function provisionCompanyFromUniverse(
   if (fetchRemote && stock) {
     try {
       const [infoRes, dailyRes] = await Promise.all([
-        fetchWithRetry(`https://cdn.tsetmc.com/api/Instrument/GetInstrumentInfo/${stock.insCode}`, 0),
-        fetchWithRetry(`https://cdn.tsetmc.com/api/ClosingPrice/GetClosingPriceDailyList/${stock.insCode}/60`, 0),
+        fetchWithRetry(`https://cdn.tsetmc.com/api/Instrument/GetInstrumentInfo/${stock.insCode}`, 0, TSETMC_HEADERS),
+        fetchWithRetry(`https://cdn.tsetmc.com/api/ClosingPrice/GetClosingPriceDailyList/${stock.insCode}/60`, 0, TSETMC_HEADERS),
       ]);
       if (infoRes.ok && infoRes.text.trim().startsWith('{')) {
         const infoJson = JSON.parse(infoRes.text) as {

@@ -63,6 +63,10 @@ export interface AggregatedMarketHistoryPoint extends MarketHistoryPoint {
   granularity: ChartGranularity;
   daysCount: number;
   flowDaysCount: number;
+  isMissingData: boolean;
+  isMissingFlow: boolean;
+  missingReasonFa?: string;
+  missingFlowReasonFa?: string;
 }
 
 /**
@@ -481,11 +485,24 @@ export function aggregateMarketHistoryByRange(
         granularity: 'DAILY',
         daysCount: 1,
         flowDaysCount: validFlow ? 1 : 0,
+        isMissingData: false,
+        isMissingFlow: !validFlow,
+        missingFlowReasonFa: !validFlow
+          ? 'داده واقعی ارزش معاملات روزانه برای این تاریخ از TSETMC دریافت و ثبت نشده است (نمایش با مقدار ۰).'
+          : undefined,
       };
     });
   }
 
-  // Monthly Jalali bucket aggregation
+  // Monthly Jalali bucket aggregation covering EVERY month in the requested window
+  const monthsWindowMap: Record<'1Y' | '3Y' | '5Y' | '10Y', number> = {
+    '1Y': 12,
+    '3Y': 36,
+    '5Y': 60,
+    '10Y': 120,
+  };
+  const totalMonths = monthsWindowMap[range as '1Y' | '3Y' | '5Y' | '10Y'];
+
   const buckets = new Map<
     string,
     {
@@ -495,7 +512,7 @@ export function aggregateMarketHistoryByRange(
     }
   >();
 
-  for (const pt of ranged) {
+  for (const pt of sorted) {
     const { jy, jm } = toJalali(pt.date);
     const key = `${jy}-${String(jm).padStart(2, '0')}`;
     const existing = buckets.get(key);
@@ -506,10 +523,50 @@ export function aggregateMarketHistoryByRange(
     }
   }
 
-  const orderedBuckets = Array.from(buckets.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  // Build continuous Jalali month list ending at the latest observation's Jalali month
+  const latestJ = toJalali(latestDateStr);
+  const continuousMonths: Array<{ jy: number; jm: number; key: string }> = [];
+  for (let offset = totalMonths - 1; offset >= 0; offset--) {
+    const totalIdx = latestJ.jy * 12 + (latestJ.jm - 1) - offset;
+    const jy = Math.floor(totalIdx / 12);
+    const jm = (totalIdx % 12) + 1;
+    continuousMonths.push({ jy, jm, key: `${jy}-${String(jm).padStart(2, '0')}` });
+  }
 
-  return orderedBuckets.map(([, bucket]) => {
-    const { jy, jm, items } = bucket;
+  return continuousMonths.map(({ jy, jm, key }) => {
+    const shortMonth = toPersianDigits(`${jy}/${String(jm).padStart(2, '0')}`);
+    const monthName = getJalaliMonthName(jm);
+    const bucket = buckets.get(key);
+
+    if (!bucket || bucket.items.length === 0) {
+      return {
+        date: '',
+        bourseCapRial: 0,
+        farabourseCapRial: 0,
+        freeUsdRial: 0,
+        centerUsdRial: 0,
+        marketPE: 0,
+        exLossPE: 0,
+        tedpix: 0,
+        equalWeighted: 0,
+        dailyValueRial: null,
+        retailNetFlowRial: null,
+        dailyValueSource: 'NONE',
+        jalaliLabel: shortMonth,
+        jalaliTooltipLabel: `${monthName} ${toPersianDigits(jy)} (بدون داده)`,
+        granularity: 'MONTHLY',
+        daysCount: 0,
+        flowDaysCount: 0,
+        isMissingData: true,
+        isMissingFlow: true,
+        missingReasonFa:
+          'داده تاریخی واقعی برای این ماه در منبع دریافتی موجود نبوده است (مقدار ۰ برای حفظ کامل محور زمانی نمایش داده شده است).',
+        missingFlowReasonFa:
+          'داده واقعی ارزش معاملات این ماه در دسترس نیست (سرویس تاریخچه مستقیم ارزش کل معاملات از TSETMC ارائه نمی‌شود).',
+      };
+    }
+
+    const { items } = bucket;
     const last = items[items.length - 1];
     const validFlowItems = items.filter((pt) => hasAuthenticFlowValue(pt));
     const flowDaysCount = validFlowItems.length;
@@ -533,8 +590,6 @@ export function aggregateMarketHistoryByRange(
         : null;
 
     const hasTsetmc = validFlowItems.some((pt) => pt.dailyValueSource === 'TSETMC');
-    const shortMonth = toPersianDigits(`${jy}/${String(jm).padStart(2, '0')}`);
-    const monthName = getJalaliMonthName(jm);
     const tooltipLabel =
       items.length > 1
         ? `${monthName} ${toPersianDigits(jy)} (${toPersianDigits(items.length)} روز معاملاتی)`
@@ -551,6 +606,12 @@ export function aggregateMarketHistoryByRange(
       granularity: 'MONTHLY',
       daysCount: items.length,
       flowDaysCount,
+      isMissingData: false,
+      isMissingFlow: flowDaysCount === 0,
+      missingFlowReasonFa:
+        flowDaysCount === 0
+          ? 'داده واقعی ارزش معاملات برای این ماه ثبت نشده است (مقدار ۰ نمایش داده شده است؛ تاریخچه ارزش کل معاملات از TSETMC فقط به‌صورت روزانه در زمان اتصال مستقیم ذخیره می‌شود).'
+          : undefined,
     };
   });
 }

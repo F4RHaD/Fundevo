@@ -221,7 +221,7 @@ export const LayoutShell: React.FC<{ children: React.ReactNode }> = ({ children 
             </span>
           </div>
           <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap font-mono-num">
-            ارزش‌گذاری بورس · v۱.۳.۲
+            ارزش‌گذاری بورس · v۱.۳.۳
           </span>
         </div>
 

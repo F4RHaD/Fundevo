@@ -87,21 +87,36 @@ interface DashTooltipItem {
   name?: string;
   color?: string;
   value?: number;
-  payload?: { jalaliTooltipLabel?: string };
+  payload?: {
+    jalaliTooltipLabel?: string;
+    isMissingData?: boolean;
+    isMissingFlow?: boolean;
+    missingReasonFa?: string;
+    missingFlowReasonFa?: string;
+  };
 }
 
 const DashGlassTooltip: React.FC<{
   active?: boolean;
   payload?: DashTooltipItem[];
   label?: string;
+  isFlowChart?: boolean;
   valueFormatter: (val: number, name: string) => [string, string];
-}> = ({ active, payload, label, valueFormatter }) => {
+}> = ({ active, payload, label, isFlowChart = false, valueFormatter }) => {
   if (!active || !payload || payload.length === 0) return null;
-  const displayLabel = payload[0]?.payload?.jalaliTooltipLabel ?? (label !== undefined ? String(label) : '');
+  const rowPayload = payload[0]?.payload;
+  const displayLabel = rowPayload?.jalaliTooltipLabel ?? (label !== undefined ? String(label) : '');
+  const showMissingWarning = isFlowChart
+    ? Boolean(rowPayload?.isMissingFlow || rowPayload?.isMissingData)
+    : Boolean(rowPayload?.isMissingData);
+  const warningText = isFlowChart
+    ? rowPayload?.missingFlowReasonFa || rowPayload?.missingReasonFa || 'داده واقعی برای این بازه در دسترس نیست.'
+    : rowPayload?.missingReasonFa || 'داده تاریخی واقعی برای این بازه موجود نبوده است.';
+
   return (
     <div
       dir="rtl"
-      className="glass-tooltip pointer-events-none min-w-[190px] rounded-xl px-3 py-2 text-[11px] text-slate-800 dark:text-slate-100"
+      className="glass-tooltip pointer-events-none max-w-[270px] min-w-[200px] rounded-xl px-3 py-2 text-[11px] text-slate-800 dark:text-slate-100"
     >
       {displayLabel !== '' && (
         <div className="mb-1 border-b border-slate-200/70 pb-1 font-bold text-slate-900 dark:border-slate-700/70 dark:text-slate-50">
@@ -119,7 +134,7 @@ const DashGlassTooltip: React.FC<{
               <div className="flex items-center gap-1.5">
                 <span
                   className="h-2 w-2 rounded-full shrink-0"
-                  style={{ backgroundColor: entry.color || '#0f766e' }}
+                  style={{ backgroundColor: showMissingWarning ? '#d97706' : entry.color || '#0f766e' }}
                 />
                 <span className="text-slate-600 dark:text-slate-300">{labelName}</span>
               </div>
@@ -130,8 +145,107 @@ const DashGlassTooltip: React.FC<{
           );
         })}
       </div>
+      {showMissingWarning && (
+        <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-amber-400/60 bg-amber-50/90 px-2 py-1.5 text-[10px] leading-4 text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/60 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>{warningText}</span>
+        </div>
+      )}
     </div>
   );
+};
+
+interface MissingDotProps {
+  cx?: number;
+  cy?: number;
+  payload?: { isMissingData?: boolean };
+  normalRadius?: number;
+  fill?: string;
+}
+
+const MissingWarningDot: React.FC<MissingDotProps> = ({
+  cx,
+  cy,
+  payload,
+  normalRadius = 0,
+  fill = '#0f766e',
+}) => {
+  if (cx === undefined || cy === undefined || !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+  if (payload?.isMissingData) {
+    return (
+      <g className="cursor-help">
+        <circle cx={cx} cy={cy - 8} r={6.5} fill="#f59e0b" stroke="#ffffff" strokeWidth={1.2} />
+        <text
+          x={cx}
+          y={cy - 4.5}
+          textAnchor="middle"
+          fontSize={9}
+          fontWeight={800}
+          fill="#0f172a"
+        >
+          !
+        </text>
+        <circle cx={cx} cy={cy} r={2.5} fill="#d97706" />
+      </g>
+    );
+  }
+  if (normalRadius > 0) {
+    return <circle cx={cx} cy={cy} r={normalRadius} fill={fill} />;
+  }
+  return null;
+};
+
+interface TradingFlowBarShapeProps {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  fill?: string;
+  payload?: { isMissingFlow?: boolean; isMissingData?: boolean };
+  compactMode?: boolean;
+}
+
+const TradingFlowBarShape: React.FC<TradingFlowBarShapeProps> = ({
+  x = 0,
+  y = 0,
+  width = 0,
+  height = 0,
+  fill = '#0f766e',
+  payload,
+  compactMode = false,
+}) => {
+  const isMissing = Boolean(payload?.isMissingFlow || payload?.isMissingData);
+  const safeW = Math.max(0, width);
+  if (isMissing) {
+    const cx = x + safeW / 2;
+    const baseY = y + height;
+    const badgeR = compactMode ? 4.5 : 6.5;
+    return (
+      <g className="cursor-help">
+        {/* Transparent taller hit area so hovering a 0 bar triggers the warning tooltip effortlessly */}
+        <rect x={x} y={baseY - 22} width={safeW} height={24} fill="transparent" />
+        {/* Subtle amber baseline representing 0 */}
+        <rect x={x} y={baseY - 2} width={safeW} height={2.5} rx={1} fill="#f59e0b" fillOpacity={0.85} />
+        {/* Circular warning ! marker above 0 */}
+        <circle cx={cx} cy={baseY - 9} r={badgeR} fill="#f59e0b" stroke="#ffffff" strokeWidth={compactMode ? 0.8 : 1.2} />
+        {!compactMode && (
+          <text
+            x={cx}
+            y={baseY - 5.5}
+            textAnchor="middle"
+            fontSize={9}
+            fontWeight={800}
+            fill="#0f172a"
+          >
+            !
+          </text>
+        )}
+      </g>
+    );
+  }
+  if (height <= 0) return null;
+  const r = Math.min(4, safeW / 2, height / 2);
+  return <rect x={x} y={y} width={safeW} height={height} rx={r} ry={r} fill={fill} />;
 };
 
 interface SortableWidgetInjectedProps {
@@ -243,24 +357,30 @@ export const DashboardPage: React.FC = () => {
     return aggregated.map((pt) => {
       const totalCapRial = pt.bourseCapRial + pt.farabourseCapRial;
       const usdRate = usdBasis === 'FREE' ? pt.freeUsdRial : pt.centerUsdRial;
-      const usdCapBillions = (computeDollarizedMarketCap(totalCapRial, usdRate) ?? 0) / 1e9;
+      const usdCapBillions = pt.isMissingData
+        ? 0
+        : (computeDollarizedMarketCap(totalCapRial, usdRate) ?? 0) / 1e9;
       const hasFlow = pt.dailyValueRial !== null && pt.dailyValueRial > 0;
       return {
         ...pt,
-        totalCapHemmat: Number(rialToHemmat(totalCapRial).toFixed(1)),
+        totalCapHemmat: pt.isMissingData ? 0 : Number(rialToHemmat(totalCapRial).toFixed(1)),
         usdCapBillions: Number(usdCapBillions.toFixed(1)),
-        dailyValHemmat: hasFlow ? Number(rialToHemmat(pt.dailyValueRial!).toFixed(2)) : null,
+        // Missing flow plots as 0 (never dropped!) with isMissingFlow=true warning badge & hover tooltip
+        dailyValHemmat: hasFlow ? Number(rialToHemmat(pt.dailyValueRial!).toFixed(2)) : 0,
         retailFlowHemmat:
-          pt.retailNetFlowRial !== null ? Number(rialToHemmat(pt.retailNetFlowRial).toFixed(2)) : null,
+          pt.retailNetFlowRial !== null ? Number(rialToHemmat(pt.retailNetFlowRial).toFixed(2)) : 0,
       };
     });
   }, [marketHistory, timeRange, usdBasis]);
 
-  const validTradingFlowRows = useMemo(
-    () => filteredHistory.filter((pt) => pt.dailyValHemmat !== null && pt.dailyValHemmat > 0),
+  const missingDataBucketsCount = useMemo(
+    () => filteredHistory.filter((pt) => pt.isMissingData).length,
     [filteredHistory]
   );
-  const missingFlowBucketsCount = filteredHistory.length - validTradingFlowRows.length;
+  const missingFlowBucketsCount = useMemo(
+    () => filteredHistory.filter((pt) => pt.isMissingFlow || pt.isMissingData).length,
+    [filteredHistory]
+  );
 
   const topOpportunities = useMemo(() => {
     const base =
@@ -919,128 +1039,195 @@ export const DashboardPage: React.FC = () => {
               </div>
             </div>
 
-            {chartMetric === 'TRADING_FLOW' && missingFlowBucketsCount > 0 && validTradingFlowRows.length > 0 && (
-              <div className="mb-2.5 flex items-center gap-2 rounded-xl border border-amber-300/70 bg-amber-50/75 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            {((chartMetric === 'TRADING_FLOW' && missingFlowBucketsCount > 0) ||
+              (chartMetric !== 'TRADING_FLOW' && missingDataBucketsCount > 0)) && (
+              <div className="mb-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-amber-300/70 bg-amber-50/70 px-3 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[10px] font-extrabold text-slate-950">
+                  !
+                </span>
                 <span>
-                  تاریخچه روزانه ارزش معاملات فقط از اتصال مستقیم TSETMC ثبت می‌شود؛{' '}
-                  {toPersianDigits(missingFlowBucketsCount)} {isDaily ? 'روز' : 'ماه'} فاقد داده واقعی در این بازه نمایش داده نشده است.
+                  {toPersianDigits(
+                    chartMetric === 'TRADING_FLOW' ? missingFlowBucketsCount : missingDataBucketsCount
+                  )}{' '}
+                  {isDaily ? 'روز' : 'ماه'} بدون داده واقعی با مقدار <strong className="font-mono-num">۰</strong> و علامت اخطار مشخص شده است؛ برای مشاهده علت روی نقطه یا ستون هاور کنید.
                 </span>
               </div>
             )}
 
-            {chartMetric === 'TRADING_FLOW' && validTradingFlowRows.length === 0 ? (
-              <div className="flex h-72 flex-col items-center justify-center rounded-xl border border-dashed border-amber-300/80 bg-amber-50/40 p-6 text-center dark:border-amber-800/70 dark:bg-amber-950/20">
-                <AlertTriangle className="h-7 w-7 text-amber-600 dark:text-amber-400" />
-                <div className="mt-2 text-sm font-bold text-slate-800 dark:text-slate-100">
-                  داده واقعی ارزش معاملات در این بازه در دسترس نیست
-                </div>
-                <p className="mt-1 max-w-md text-xs leading-5 text-slate-600 dark:text-slate-300">
-                  منابع پشتیبان شاخص (Tindex) تاریخچه ارزش معاملات روزانه را ارائه نمی‌دهند. برای جلوگیری از نمایش عدد تکراری و غیردقیق، مقادیر تخمینی حذف شده‌اند و پس از اتصال مستقیم به TSETMC به‌صورت خودکار ثبت می‌شوند.
-                </p>
-              </div>
-            ) : (
-              <div className="h-72 w-full" dir="ltr">
-                <ResponsiveContainer width="100%" height="100%">
-                  {chartMetric === 'MARKET_CAP_USD' ? (
-                    <AreaChart data={filteredHistory} margin={{ top: 8, right: 24, left: 4, bottom: 4 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                      <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
-                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${toPersianDigits(v)}B$`} />
-                      <Tooltip
-                        wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                        content={
-                          <DashGlassTooltip
-                            valueFormatter={(value) => [`${formatNumber(value, 1)} میلیارد دلار`, 'ارزش دلاری بازار']}
-                          />
-                        }
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="usdCapBillions"
-                        name="ارزش دلاری بازار"
-                        stroke="#0f766e"
-                        fill="#0f766e"
-                        fillOpacity={0.14}
-                        strokeWidth={2}
-                        dot={isDaily && filteredHistory.length <= 32 ? { r: 2.5 } : false}
-                        isAnimationActive={false}
-                      />
-                    </AreaChart>
-                  ) : chartMetric === 'MARKET_CAP_LOCAL' ? (
-                    <AreaChart data={filteredHistory} margin={{ top: 8, right: 24, left: 4, bottom: 4 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                      <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
-                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
-                      <Tooltip
-                        wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                        content={
-                          <DashGlassTooltip
-                            valueFormatter={(value) => [`${formatNumber(value, 1)} همت`, 'ارزش کل بازار']}
-                          />
-                        }
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="totalCapHemmat"
-                        name="ارزش کل بازار"
-                        stroke="#0284c7"
-                        fill="#0284c7"
-                        fillOpacity={0.14}
-                        strokeWidth={2}
-                        dot={isDaily && filteredHistory.length <= 32 ? { r: 2.5 } : false}
-                        isAnimationActive={false}
-                      />
-                    </AreaChart>
-                  ) : chartMetric === 'MARKET_PE' ? (
-                    <LineChart data={filteredHistory} margin={{ top: 8, right: 24, left: 4, bottom: 4 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                      <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
-                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
-                      <Tooltip
-                        wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                        content={<DashGlassTooltip valueFormatter={(val, name) => [formatNumber(val, 2), name]} />}
-                      />
-                      <Line type="monotone" dataKey="marketPE" name="P/E کل بازار" stroke="#0f766e" strokeWidth={2.5} dot={{ r: 2.5 }} isAnimationActive={false} />
-                      <Line type="monotone" dataKey="exLossPE" name="P/E بدون زیان‌ده" stroke="#d97706" strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
-                    </LineChart>
-                  ) : chartMetric === 'INDICES' ? (
-                    <LineChart data={filteredHistory} margin={{ top: 8, right: 24, left: 4, bottom: 4 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                      <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
-                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(Number(v), 0)} />
-                      <Tooltip
-                        wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                        content={<DashGlassTooltip valueFormatter={(val, name) => [formatNumber(val, 0), name]} />}
-                      />
-                      <Line type="monotone" dataKey="tedpix" name="شاخص کل" stroke="#0f766e" strokeWidth={2.5} dot={isDaily && filteredHistory.length <= 20 ? { r: 2.5 } : false} isAnimationActive={false} />
-                      <Line type="monotone" dataKey="equalWeighted" name="هم‌وزن" stroke="#6366f1" strokeWidth={2} dot={isDaily && filteredHistory.length <= 20 ? { r: 2 } : false} isAnimationActive={false} />
-                    </LineChart>
-                  ) : (
-                    <BarChart data={validTradingFlowRows} margin={{ top: 8, right: 24, left: 4, bottom: 4 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
-                      <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={validTradingFlowRows.length <= 14 ? 0 : 'preserveStartEnd'} minTickGap={xMinTickGap} />
-                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
-                      <Tooltip
-                        wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
-                        content={
-                          <DashGlassTooltip
-                            valueFormatter={(val, name) => [`${formatNumber(val, 2)} همت`, name]}
-                          />
-                        }
-                      />
-                      <Bar
-                        dataKey="dailyValHemmat"
-                        name={isDaily ? 'ارزش معاملات روز (همت)' : 'میانگین روزانه معاملات ماه (همت)'}
-                        fill="#0f766e"
-                        radius={[4, 4, 0, 0]}
-                        isAnimationActive={false}
-                      />
-                    </BarChart>
-                  )}
-                </ResponsiveContainer>
-              </div>
-            )}
+            <div className="h-72 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                {chartMetric === 'MARKET_CAP_USD' ? (
+                  <AreaChart data={filteredHistory} margin={{ top: 14, right: 24, left: 4, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${toPersianDigits(v)}B$`} />
+                    <Tooltip
+                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                      content={
+                        <DashGlassTooltip
+                          valueFormatter={(value) => [`${formatNumber(value, 1)} میلیارد دلار`, 'ارزش دلاری بازار']}
+                        />
+                      }
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="usdCapBillions"
+                      name="ارزش دلاری بازار"
+                      stroke="#0f766e"
+                      fill="#0f766e"
+                      fillOpacity={0.14}
+                      strokeWidth={2}
+                      dot={(props) => (
+                        <MissingWarningDot
+                          key={props.index}
+                          cx={props.cx}
+                          cy={props.cy}
+                          payload={props.payload}
+                          normalRadius={isDaily && filteredHistory.length <= 32 ? 2.5 : 0}
+                          fill="#0f766e"
+                        />
+                      )}
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
+                ) : chartMetric === 'MARKET_CAP_LOCAL' ? (
+                  <AreaChart data={filteredHistory} margin={{ top: 14, right: 24, left: 4, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                    <Tooltip
+                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                      content={
+                        <DashGlassTooltip
+                          valueFormatter={(value) => [`${formatNumber(value, 1)} همت`, 'ارزش کل بازار']}
+                        />
+                      }
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="totalCapHemmat"
+                      name="ارزش کل بازار"
+                      stroke="#0284c7"
+                      fill="#0284c7"
+                      fillOpacity={0.14}
+                      strokeWidth={2}
+                      dot={(props) => (
+                        <MissingWarningDot
+                          key={props.index}
+                          cx={props.cx}
+                          cy={props.cy}
+                          payload={props.payload}
+                          normalRadius={isDaily && filteredHistory.length <= 32 ? 2.5 : 0}
+                          fill="#0284c7"
+                        />
+                      )}
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
+                ) : chartMetric === 'MARKET_PE' ? (
+                  <LineChart data={filteredHistory} margin={{ top: 14, right: 24, left: 4, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                    <Tooltip
+                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                      content={<DashGlassTooltip valueFormatter={(val, name) => [formatNumber(val, 2), name]} />}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="marketPE"
+                      name="P/E کل بازار"
+                      stroke="#0f766e"
+                      strokeWidth={2.5}
+                      dot={(props) => (
+                        <MissingWarningDot
+                          key={props.index}
+                          cx={props.cx}
+                          cy={props.cy}
+                          payload={props.payload}
+                          normalRadius={filteredHistory.length <= 40 ? 2.5 : 0}
+                          fill="#0f766e"
+                        />
+                      )}
+                      isAnimationActive={false}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="exLossPE"
+                      name="P/E بدون زیان‌ده"
+                      stroke="#d97706"
+                      strokeWidth={2}
+                      dot={filteredHistory.length <= 40 ? { r: 2 } : false}
+                      isAnimationActive={false}
+                    />
+                  </LineChart>
+                ) : chartMetric === 'INDICES' ? (
+                  <LineChart data={filteredHistory} margin={{ top: 14, right: 24, left: 4, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatNumber(Number(v), 0)} />
+                    <Tooltip
+                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                      content={<DashGlassTooltip valueFormatter={(val, name) => [formatNumber(val, 0), name]} />}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="tedpix"
+                      name="شاخص کل"
+                      stroke="#0f766e"
+                      strokeWidth={2.5}
+                      dot={(props) => (
+                        <MissingWarningDot
+                          key={props.index}
+                          cx={props.cx}
+                          cy={props.cy}
+                          payload={props.payload}
+                          normalRadius={isDaily && filteredHistory.length <= 20 ? 2.5 : 0}
+                          fill="#0f766e"
+                        />
+                      )}
+                      isAnimationActive={false}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="equalWeighted"
+                      name="هم‌وزن"
+                      stroke="#6366f1"
+                      strokeWidth={2}
+                      dot={isDaily && filteredHistory.length <= 20 ? { r: 2 } : false}
+                      isAnimationActive={false}
+                    />
+                  </LineChart>
+                ) : (
+                  <BarChart data={filteredHistory} margin={{ top: 18, right: 24, left: 4, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis dataKey="jalaliLabel" tick={{ fontSize: 11 }} interval={xInterval} minTickGap={xMinTickGap} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => toPersianDigits(v)} />
+                    <Tooltip
+                      wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+                      content={
+                        <DashGlassTooltip
+                          isFlowChart
+                          valueFormatter={(val, name) => [`${formatNumber(val, 2)} همت`, name]}
+                        />
+                      }
+                    />
+                    <Bar
+                      dataKey="dailyValHemmat"
+                      name={isDaily ? 'ارزش معاملات روز (همت)' : 'میانگین روزانه معاملات ماه (همت)'}
+                      fill="#0f766e"
+                      shape={(shapeProps: unknown) => (
+                        <TradingFlowBarShape
+                          {...(shapeProps as TradingFlowBarShapeProps)}
+                          compactMode={filteredHistory.length > 36}
+                        />
+                      )}
+                      isAnimationActive={false}
+                    />
+                  </BarChart>
+                )}
+              </ResponsiveContainer>
+            </div>
           </WidgetCard>
         );
       }

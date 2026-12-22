@@ -285,21 +285,37 @@ test('aggregateMarketHistoryByRange keeps daily rows for 1W/1M and aggregates mo
   ];
 
   const monthly = aggregateMarketHistoryByRange(sample, '1Y');
-  assert.equal(monthly.length, 2);
+  assert.equal(monthly.length, 12);
   assert.equal(monthly[0].granularity, 'MONTHLY');
-  // End-of-month close for stock metrics
-  assert.equal(monthly[0].tedpix, 9_800_000);
+  // Earlier months with no record are padded as 0 with explicit warning flag (never dropped!)
+  assert.equal(monthly[0].isMissingData, true);
+  assert.equal(monthly[0].tedpix, 0);
+  assert.equal(monthly[0].dailyValueRial, null);
+  assert.ok(monthly[0].missingReasonFa);
+  // Azar 1405 (second-to-last bucket)
+  const azar = monthly[monthly.length - 2];
+  assert.equal(azar.isMissingData, false);
+  assert.equal(azar.isMissingFlow, false);
+  assert.equal(azar.tedpix, 9_800_000);
   // Arithmetic mean of non-null daily flow values
-  assert.equal(monthly[0].dailyValueRial, 250_000_000_000_000);
-  assert.equal(monthly[0].retailNetFlowRial, 3_000_000_000_000);
-  assert.equal(monthly[0].flowDaysCount, 2);
-  assert.equal(monthly[1].tedpix, 10_419_889);
-  assert.equal(monthly[1].dailyValueRial, null);
+  assert.equal(azar.dailyValueRial, 250_000_000_000_000);
+  assert.equal(azar.retailNetFlowRial, 3_000_000_000_000);
+  assert.equal(azar.flowDaysCount, 2);
+  // Dey 1405 (last bucket)
+  const dey = monthly[monthly.length - 1];
+  assert.equal(dey.isMissingData, false);
+  assert.equal(dey.isMissingFlow, true);
+  assert.equal(dey.tedpix, 10_419_889);
+  assert.equal(dey.dailyValueRial, null);
+  assert.ok(dey.missingFlowReasonFa);
 
   const daily = aggregateMarketHistoryByRange(sample, '1M');
   assert.equal(daily.length, 3);
   assert.equal(daily[0].granularity, 'DAILY');
+  assert.equal(daily[0].isMissingFlow, false);
   assert.equal(daily[2].date, '2026-12-22');
+  assert.equal(daily[2].isMissingFlow, true);
+  assert.ok(daily[2].missingFlowReasonFa);
 });
 
 test('mergeDatedSeriesPoints prefers daily 1y points over sparse all-time points on overlapping dates', () => {

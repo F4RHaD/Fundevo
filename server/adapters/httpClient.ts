@@ -575,11 +575,23 @@ export async function testProxyConnectivity(proxyConfig: ProxyConfig): Promise<{
     };
   }
 
-  const opts: ProxyFetchOptions = { timeoutMs: 6500, proxyConfig };
+  const opts: ProxyFetchOptions = {
+    timeoutMs: 6500,
+    proxyConfig,
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Accept-Language': 'fa-IR,fa;q=0.9,en;q=0.8',
+    },
+  };
   const [tseRes, codalRes] = await Promise.allSettled([
     proxyFetchText('https://cdn.tsetmc.com/api/MarketData/GetMarketOverview/1', {
       ...opts,
-      headers: { Referer: 'https://tsetmc.com/', Origin: 'https://tsetmc.com' },
+      headers: {
+        ...(opts.headers ?? {}),
+        Referer: 'https://tsetmc.com/',
+        Origin: 'https://tsetmc.com',
+      },
     }),
     proxyFetchText('https://search.codal.ir/api/search/v2/q?PageNumber=1', opts),
   ]);
