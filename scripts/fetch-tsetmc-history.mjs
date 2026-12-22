@@ -21,8 +21,9 @@ export const CATEGORY_KEYS = [
   'sv', // صندوق نقره — default OFF
   'cm', // سایر صندوق‌های کالایی / املاک / پروژه / جسورانه — default OFF
   'db', // اوراق بدهی (اخزا، اراد، مرابحه، اجاره، مشارکت، تسه) — default OFF
-  'op', // اختیار معامله (آپشن) و آتی — default OFF
-  'bl', // معاملات بلوکی / عمده / تابلوهای فرعی — default OFF
+  'op', // اختیار معامله (آپشن)، آتی و گواهی کالایی IRE9 — default OFF
+  'be', // معاملات بلوکی/عمده/فرعی سهام و حق تقدم (0002..0009) — default OFF
+  'bl', // معاملات بلوکی/عمده/فرعی صندوق‌ها و سایر — default OFF
   'un', // سایر / نامشخص (برای ممیزی)
 ];
 
@@ -167,18 +168,22 @@ function classifyFundByText(subSectorText, nameText, symText, cIsin = '') {
     return 'ef';
   }
 
-  // 6) Other commodity / real estate / project / VC / private equity funds
-  if (/کالا|زعفران|پسته|زیربنا|مسکن|املاک|مستغلات|زمین|ساختمان|پروژه|جسورانه|خصوصی|ارزی/.test(sub)) {
+  // 6) Other commodity / energy / real estate / project / VC / private equity / fund-of-funds
+  if (
+    /کالا|زعفران|پسته|زیربنا|مسکن|املاک|مستغلات|زمین|ساختمان|پروژه|جسورانه|خصوصی|ارزی|انرژی|صندوق در صندوق|در صندوق/.test(
+      sub
+    )
+  ) {
     if (/طلا|نفيس|نفیس/.test(name)) return 'gd';
     if (/نقره/.test(name)) return 'sv';
     return 'cm';
   }
-  if (/زعفران|پسته|املاک و مستغلات|ساختمانی|جسورانه|پروژه/.test(name)) {
+  if (/زعفران|پسته|املاک و مستغلات|ساختمانی|جسورانه|پروژه|انرژی|صندوق در صندوق|در صندوق/.test(name)) {
     return 'cm';
   }
 
-  // Note: IRTK... without explicit name/subsector should resolve via GetInstrumentIdentity
-  if (/سهامی|در\s*سهام/.test(name) && !cIsin.startsWith('IRTK')) {
+  // Note: IRTK... / IRTE... without explicit name/subsector should resolve via GetInstrumentIdentity
+  if (/سهامی|در\s*سهام/.test(name) && !cIsin.startsWith('IRTK') && !cIsin.startsWith('IRTE')) {
     return 'ef';
   }
 
@@ -233,6 +238,11 @@ function classifyInstrument(row, identityMap) {
     return 'op';
   }
 
+  // 1b) Renewable electricity / energy commodity certificates (IREK...)
+  if (cIsin.startsWith('IREK')) {
+    return 'cm';
+  }
+
   // 2) Debt instruments, treasury bills, sukuk, housing rights (تسه) — BEFORE trailing-digit block check!
   if (
     cIsin.startsWith('IRB') ||
@@ -249,8 +259,7 @@ function classifyInstrument(row, identityMap) {
   }
 
   // 3) Wholesale / block / TAL secondary boards
-  // Only treat trailing-digit symbol as secondary/block when ISIN does NOT end in '0001' (primary normal board)
-  // OR when ISIN explicitly ends in 0002..0009 (block/TAL/wholesale), OR marketTitle explicitly says block/wholesale.
+  // Split equity/rights blocks ('be') from fund/other blocks ('bl') so users can inspect/toggle them separately.
   const isinSuffix = cIsin.length >= 12 ? cIsin.slice(-4) : '';
   const isNonPrimaryIsin = /^000[2-9]$/.test(isinSuffix);
   const isPrimaryIsin = isinSuffix === '0001';
@@ -259,7 +268,14 @@ function classifyInstrument(row, identityMap) {
     isNonPrimaryIsin ||
     (isSecondaryBoardSymbol(rawSym) && !isPrimaryIsin)
   ) {
-    return 'bl';
+    const isEquityOrRightsBlock =
+      cIsin.startsWith('IRO1') ||
+      cIsin.startsWith('IRO3') ||
+      cIsin.startsWith('IRO5') ||
+      cIsin.startsWith('IRO7') ||
+      cIsin.startsWith('IROT') ||
+      cIsin.startsWith('IRR');
+    return isEquityOrRightsBlock ? 'be' : 'bl';
   }
 
   // 4) Funds / ETFs -> classify into lv / gd / sv / fi / cm / ef
@@ -686,7 +702,8 @@ async function runVerify(args) {
     'سایر کالایی/املاک (cm)': { valBT: toBillionToman(buckets.cm[0]), volB: toBillionUnits(buckets.cm[1]) },
     'اوراق بدهی (db)': { valBT: toBillionToman(buckets.db[0]), volB: toBillionUnits(buckets.db[1]) },
     'آپشن/آتی (op)': { valBT: toBillionToman(buckets.op[0]), volB: toBillionUnits(buckets.op[1]) },
-    'بلوکی/فرعی (bl)': { valBT: toBillionToman(buckets.bl[0]), volB: toBillionUnits(buckets.bl[1]) },
+    'بلوکی/فرعی سهام (be)': { valBT: toBillionToman(buckets.be[0]), volB: toBillionUnits(buckets.be[1]) },
+    'بلوکی/فرعی صندوق و سایر (bl)': { valBT: toBillionToman(buckets.bl[0]), volB: toBillionUnits(buckets.bl[1]) },
     'نامشخص (un)': { valBT: toBillionToman(buckets.un[0]), volB: toBillionUnits(buckets.un[1]) },
   };
 
@@ -700,10 +717,13 @@ async function runVerify(args) {
       benchmarkDiff[k] = { gotValBT: got.valBT, benchValBT: bench.valBT, diffValBT: dv, gotVolB: got.volB, benchVolB: bench.volB };
       console.log(`  ${k}: got=${got.valBT} vs bench=${bench.valBT} (diff=${dv >= 0 ? '+' : ''}${dv} B-Toman) | vol=${got.volB}B vs ${bench.volB}B`);
     }
+    const eqRtBe = toBillionToman(eqRt[0] + buckets.be[0]);
+    const eqRtBeVol = toBillionUnits(eqRt[1] + buckets.be[1]);
+    console.log(`  [NOTE] eq+rt+be (شامل بلوکی سهام): ${eqRtBe} B-Toman | ${eqRtBeVol}B shares (vs bench 60809 / 127B)`);
   }
 
   console.log('\n--- Other Buckets ---');
-  for (const k of ['سایر کالایی/املاک (cm)', 'اوراق بدهی (db)', 'آپشن/آتی (op)', 'بلوکی/فرعی (bl)', 'نامشخص (un)']) {
+  for (const k of ['سایر کالایی/املاک (cm)', 'اوراق بدهی (db)', 'آپشن/آتی (op)', 'بلوکی/فرعی سهام (be)', 'بلوکی/فرعی صندوق و سایر (bl)', 'نامشخص (un)']) {
     console.log(`  ${k}: ${summary[k].valBT} B-Toman | ${summary[k].volB}B units`);
   }
 
@@ -743,6 +763,7 @@ async function runBackfill(args) {
   const concurrency = Math.max(1, Math.min(8, Number(args.concurrency || 4)));
   const outPath = args.out || 'data/tsetmc-daily-value.json';
   const identityCachePath = args['identity-cache'] || 'data/tsetmc-identity-cache.json';
+  const holidayCachePath = args['holiday-cache'] || 'tmp/tsetmc-holidays.json';
 
   console.log(`=== FUNDEVO TSETMC 10Y BACKFILL (All Categories, ${fromIso} -> ${toIso}, c=${concurrency}) ===`);
 
@@ -751,26 +772,45 @@ async function runBackfill(args) {
     : { version: 2, updatedAt: null, records: {} };
   const recordsMap = new Map(Object.entries(existing.records || {}));
 
+  const holidaysSet = new Set(
+    fs.existsSync(holidayCachePath) ? JSON.parse(fs.readFileSync(holidayCachePath, 'utf8')) : []
+  );
+
+  // Seed identity cache from tmp/tsetmc-identity-cache.json if available
   const identityCacheObj = fs.existsSync(identityCachePath)
     ? JSON.parse(fs.readFileSync(identityCachePath, 'utf8'))
-    : {};
+    : fs.existsSync('tmp/tsetmc-identity-cache.json')
+      ? JSON.parse(fs.readFileSync('tmp/tsetmc-identity-cache.json', 'utf8'))
+      : {};
   const identityMap = new Map(Object.entries(identityCacheObj));
 
-  const candidates = generateTradingDayCandidates(fromIso, toIso).filter((c) => !recordsMap.has(c.iso));
-  console.log(`Existing days: ${recordsMap.size}, Remaining candidate days: ${candidates.length}, Cached identities: ${identityMap.size}`);
+  const candidates = generateTradingDayCandidates(fromIso, toIso).filter(
+    (c) => !recordsMap.has(c.iso) && !holidaysSet.has(c.iso)
+  );
+  console.log(
+    `Existing days: ${recordsMap.size}, Known holidays: ${holidaysSet.size}, Remaining candidate days: ${candidates.length}, Cached identities: ${identityMap.size}`
+  );
 
-  const stats = { wireBytes: 0, rawBytes: 0, idLookups: 0 };
+  const stats = { wireBytes: 0, rawBytes: 0, idLookups: 0, idOk: 0, idFail: 0 };
+  const failedIdLookups = new Set();
   let completed = 0;
   let tradingDaysFound = 0;
   let emptyHolidays = 0;
   let errors = 0;
   const errorDates = [];
   const inFlightLookups = new Map();
+  const startedAt = Date.now();
 
   const getIdentityDedup = (insCode) => {
     if (identityMap.has(insCode)) return Promise.resolve(identityMap.get(insCode));
+    if (failedIdLookups.has(insCode)) return Promise.resolve(null);
     if (inFlightLookups.has(insCode)) return inFlightLookups.get(insCode);
-    const p = resolveIdentity(insCode, identityMap, stats).finally(() => inFlightLookups.delete(insCode));
+    const p = resolveIdentity(insCode, identityMap, stats)
+      .then((res) => {
+        if (!res) failedIdLookups.add(insCode);
+        return res;
+      })
+      .finally(() => inFlightLookups.delete(insCode));
     inFlightLookups.set(insCode, p);
     return p;
   };
@@ -793,6 +833,8 @@ async function runBackfill(args) {
     fs.writeFileSync(outPath, JSON.stringify(payload), 'utf8');
     fs.mkdirSync(path.dirname(identityCachePath) || '.', { recursive: true });
     fs.writeFileSync(identityCachePath, JSON.stringify(Object.fromEntries(identityMap)), 'utf8');
+    fs.mkdirSync(path.dirname(holidayCachePath) || '.', { recursive: true });
+    fs.writeFileSync(holidayCachePath, JSON.stringify(Array.from(holidaysSet).sort()), 'utf8');
   };
 
   let cursor = 0;
@@ -809,6 +851,7 @@ async function runBackfill(args) {
         const rows = extractDailyRows(res.data);
         if (rows.length === 0) {
           emptyHolidays++;
+          holidaysSet.add(iso);
         } else {
           // Resolve any unknown funds BEFORE bucketing so classification is accurate on pass 1
           const unknownIns = new Set();
@@ -817,7 +860,7 @@ async function runBackfill(args) {
             if (val <= 0) continue;
             if (classifyInstrument(r, identityMap) === 'un_fund') {
               const ins = String(getRowField(r, ['insCode', 'InsCode']) ?? '');
-              if (ins && !identityMap.has(ins)) unknownIns.add(ins);
+              if (ins && !identityMap.has(ins) && !failedIdLookups.has(ins)) unknownIns.add(ins);
             }
           }
           if (unknownIns.size > 0) {
@@ -849,9 +892,17 @@ async function runBackfill(args) {
         errorDates.push({ iso, deven, error: String(err).slice(0, 140) });
       } finally {
         completed++;
-        if (completed % 50 === 0 || completed === candidates.length) {
+        if (completed % 25 === 0 || completed === candidates.length) {
+          const elapsedSec = Math.max(1, (Date.now() - startedAt) / 1000);
+          const rate = completed / elapsedSec;
+          const etaMin = rate > 0 ? ((candidates.length - completed) / rate / 60).toFixed(1) : '?';
+          const rawMB = (stats.rawBytes / 1048576).toFixed(1);
+          const sizeStr =
+            stats.wireBytes > 0
+              ? `wire=${(stats.wireBytes / 1048576).toFixed(1)}MB`
+              : `raw=${rawMB}MB`;
           console.log(
-            `Progress ${completed}/${candidates.length} | days=${tradingDaysFound} | holidays=${emptyHolidays} | err=${errors} | wire=${(stats.wireBytes / 1048576).toFixed(1)}MB | raw=${(stats.rawBytes / 1048576).toFixed(1)}MB | idLookups=${stats.idLookups}`
+            `Progress ${completed}/${candidates.length} | days=${tradingDaysFound} | hol=${emptyHolidays} | err=${errors} | ${sizeStr} | id=${stats.idOk}ok/${stats.idFail}fail | ETA=${etaMin}m`
           );
           saveProgress();
         }
@@ -867,6 +918,8 @@ async function runBackfill(args) {
   console.log(`\nDONE! Saved ${recordsMap.size} trading days to ${outPath} (${sizeKB} KB). Errors=${errors}`);
   if (errorDates.length > 0) {
     console.log('Sample errors:', JSON.stringify(errorDates.slice(0, 10)));
+    fs.writeFileSync('tmp/tsetmc-errors.json', JSON.stringify(errorDates, null, 2), 'utf8');
+    console.log('Re-run the same command to retry only failed dates.');
   }
 }
 
