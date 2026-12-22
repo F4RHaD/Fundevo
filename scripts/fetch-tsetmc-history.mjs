@@ -6,6 +6,7 @@ const HEADERS = {
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   Accept: 'application/json, text/plain, */*',
   'Accept-Language': 'fa-IR,fa;q=0.9,en;q=0.8',
+  'Accept-Encoding': 'gzip, deflate, br',
   Referer: 'https://tsetmc.com/',
 };
 
@@ -40,16 +41,26 @@ async function fetchJson(url, { retries = 3, timeoutMs = 20000 } = {}) {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(url, { headers: HEADERS, signal: controller.signal });
+      const contentEncoding = res.headers.get('content-encoding') || 'identity';
+      const contentLength = Number(res.headers.get('content-length') || 0);
       const text = await res.text();
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} (${text.slice(0, 120)})`);
       }
-      if (!text.trim()) return { empty: true, data: null, bytes: 0 };
+      if (!text.trim()) {
+        return { empty: true, data: null, bytes: 0, wireBytes: contentLength, contentEncoding };
+      }
       const trimmed = text.trim();
       if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
         throw new Error(`Non-JSON response (${trimmed.slice(0, 120)})`);
       }
-      return { empty: false, data: JSON.parse(trimmed), bytes: Buffer.byteLength(text, 'utf8') };
+      return {
+        empty: false,
+        data: JSON.parse(trimmed),
+        bytes: Buffer.byteLength(text, 'utf8'),
+        wireBytes: contentLength || Buffer.byteLength(text, 'utf8'),
+        contentEncoding,
+      };
     } catch (err) {
       lastErr = err;
       if (attempt < retries) {
@@ -287,7 +298,9 @@ async function runProbe(outPath) {
       const res = await fetchJson(url, { retries: 2, timeoutMs: 25000 });
       const rows = extractDailyRows(res.data);
       const firstKeys = rows[0] ? Object.keys(rows[0]) : [];
-      console.log(`OK GetInstrmentsHistoryInDay/${deven}: ${res.bytes} bytes, rows=${rows.length}, keys=${firstKeys.join(',')}`);
+      console.log(
+        `OK GetInstrmentsHistoryInDay/${deven}: wire=${(res.wireBytes / 1024).toFixed(1)}KB (${res.contentEncoding}), raw=${(res.bytes / 1024).toFixed(1)}KB, rows=${rows.length}, keys=${firstKeys.join(',')}`
+      );
 
       // Pick representative samples from the first non-empty day
       if (rows.length > 0 && Object.keys(report.sampleDayRows).length === 0) {
@@ -422,6 +435,8 @@ async function runBackfill(args) {
   };
 
   let cursor = 0;
+  let totalWireBytes = 0;
+  let totalRawBytes = 0;
   const worker = async () => {
     while (true) {
       const idx = cursor++;
@@ -430,6 +445,8 @@ async function runBackfill(args) {
       const url = `https://cdn.tsetmc.com/api/ClosingPrice/GetInstrmentsHistoryInDay/${deven}`;
       try {
         const res = await fetchJson(url, { retries: 3, timeoutMs: 25000 });
+        totalWireBytes += res.wireBytes || 0;
+        totalRawBytes += res.bytes || 0;
         const rows = extractDailyRows(res.data);
         if (rows.length === 0) {
           emptyHolidays++;
@@ -487,7 +504,7 @@ async function runBackfill(args) {
         completed++;
         if (completed % 50 === 0 || completed === candidates.length) {
           console.log(
-            `Progress ${completed}/${candidates.length} | tradingDays=${tradingDaysFound} | emptyHolidays=${emptyHolidays} | errors=${errors} | unknownFunds=${unknownFundInsCodes.size}`
+            `Progress ${completed}/${candidates.length} | tradingDays=${tradingDaysFound} | emptyHolidays=${emptyHolidays} | errors=${errors} | wire=${(totalWireBytes / 1048576).toFixed(1)}MB | raw=${(totalRawBytes / 1048576).toFixed(1)}MB | unknownFunds=${unknownFundInsCodes.size}`
           );
           saveProgress();
         }
