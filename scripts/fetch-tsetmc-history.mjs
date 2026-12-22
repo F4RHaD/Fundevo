@@ -377,8 +377,28 @@ async function runProbe(outPath) {
     }
   }
 
-  // Test Aban/Azar/Dey trading days (including 20261221 = 1405/09/30!)
-  const testDates = ['20261115', '20261116', '20261207', '20261220', '20261221'];
+  for (const idx of [0, 1]) {
+    const url = `https://cdn.tsetmc.com/api/Fund/GetFundInDetail/${idx}`;
+    try {
+      const res = await fetchJson(url, { retries: 1, timeoutMs: 12000 });
+      stats.wireBytes += res.wireBytes || 0;
+      stats.rawBytes += res.bytes || 0;
+      const sample = res.data?.fund ?? res.data;
+      report.endpoints[`GetFundInDetail/${idx}`] = {
+        ok: true,
+        rawKB: Number((res.bytes / 1024).toFixed(1)),
+        topKeys: res.data ? Object.keys(res.data) : [],
+        sample: Array.isArray(sample) ? sample.slice(0, 2) : sample,
+      };
+      console.log(`OK GetFundInDetail/${idx}: raw=${(res.bytes / 1024).toFixed(1)}KB`);
+    } catch (e) {
+      report.endpoints[`GetFundInDetail/${idx}`] = { ok: false, error: String(e) };
+      console.log(`FAIL GetFundInDetail/${idx}: ${e}`);
+    }
+  }
+
+  // Test 2 recent completed trading days (Aban 24 & Azar 30, 1405)
+  const testDates = ['20261115', '20261221'];
   for (const deven of testDates) {
     const url = `https://cdn.tsetmc.com/api/ClosingPrice/GetInstrmentsHistoryInDay/${deven}`;
     try {
@@ -388,7 +408,7 @@ async function runProbe(outPath) {
       const rows = extractDailyRows(res.data);
       const firstKeys = rows[0] ? Object.keys(rows[0]) : [];
       console.log(
-        `OK GetInstrmentsHistoryInDay/${deven}: wire=${(res.wireBytes / 1024).toFixed(1)}KB (${res.contentEncoding}), raw=${(res.bytes / 1024).toFixed(1)}KB, rows=${rows.length}`
+        `OK GetInstrmentsHistoryInDay/${deven}: raw=${(res.bytes / 1024).toFixed(1)}KB (encoding=${res.contentEncoding}), rows=${rows.length}, keys=${firstKeys.join(',')}`
       );
       if (rows.length === 0) continue;
 
@@ -410,10 +430,12 @@ async function runProbe(outPath) {
           debtSample: rows.find((r) => isinOf(r).startsWith('IRB') || /اخزا/.test(symOf(r))),
           optionSample: rows.find((r) => isinOf(r).startsWith('IRO9')),
           secondaryBoardSample: rows.find((r) => /^(فولاد|فملی|خودرو)[0-9\u06f0-\u06f9]$/.test(symOf(r))),
+          unknownSampleRows: rows.filter((r) => classifyInstrument(r, identityMap) === 'un').slice(0, 5),
+          unknownFundSampleRows: rows.filter((r) => classifyInstrument(r, identityMap) === 'un_fund').slice(0, 5),
         };
       }
 
-      // Resolve any unknown funds for accurate category totals on probe day
+      // Count unknown funds quickly; cap probe lookups at 12 so probe finishes in ~10s!
       const pendingFunds = [];
       for (const r of rows) {
         const val = Number(getRowField(r, ['qTotCap', 'qtc', 'tradeValue']) ?? 0);
@@ -424,8 +446,10 @@ async function runProbe(outPath) {
         }
       }
       const uniqPending = Array.from(new Set(pendingFunds));
-      for (let i = 0; i < uniqPending.length; i += 4) {
-        await Promise.all(uniqPending.slice(i, i + 4).map((ins) => resolveIdentity(ins, identityMap, stats)));
+      console.log(`  Found ${uniqPending.length} un_fund items on ${deven} (probing up to 10 sample identities...)`);
+      const samplePending = uniqPending.slice(0, 10);
+      for (let i = 0; i < samplePending.length; i += 4) {
+        await Promise.all(samplePending.slice(i, i + 4).map((ins) => resolveIdentity(ins, identityMap, stats)));
       }
 
       const buckets = emptyBuckets();
